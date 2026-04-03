@@ -1,0 +1,74 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+*.pyd
+.python-version
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Build artifacts
+build/
+dist/
+site/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# IDE/editor
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local runtime/output artifacts
+logs/
+output/
+outputs/
+temp/
+tmp/
+cache/
+checkpoints/
+run_manifests/
+preview/
+thumbnails/
+*.log
+*.tmp
+*.bak
+*.orig
+
+# Lenscribe generated files
+preview_*.csv
+rename_log*.json
+undo_log*.json
+checkpoint*.json
+checkpoint*.jsonl
+.caption_checkpoint.json
+qwen_renamer_gui_config.json
+
+# Model/data caches
+models/
+hf_cache/
+.huggingface/
+.cache/
+torch_cache/
+wandb/
+
+# Pixi / Conda
+.pixi/
+conda-meta/
+pixi.lock
