@@ -1,4 +1,3 @@
-# /mnt/data/qwen_renamer_tkinter_gui_refactored.py
 from __future__ import annotations
 
 import csv
