@@ -472,8 +472,9 @@ def run(argv: list[str] | None = None) -> int:
     # Install signal handlers for graceful shutdown
     signal.signal(signal.SIGINT, shutdown.handle_signal)
     signal.signal(signal.SIGTERM, shutdown.handle_signal)
-    if hasattr(signal, "SIGBREAK"):  # what the window's Stop button sends on Windows
+    if hasattr(signal, "SIGBREAK"):  # Ctrl+Break on Windows
         signal.signal(signal.SIGBREAK, shutdown.handle_signal)
+    shutdown.watch_input()
 
     # ── Probe mode ───────────────────────────────────────────────────────
     if args.probe:

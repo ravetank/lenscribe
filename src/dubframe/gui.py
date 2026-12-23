@@ -7,7 +7,6 @@ import json
 import os
 import queue
 import shlex
-import signal
 import subprocess
 import sys
 import threading
@@ -16,7 +15,7 @@ from collections import OrderedDict
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from . import journal
+from . import journal, shutdown
 from .captions import OLD_FILE as OLD_CAPTIONS_FILE
 from .captions import default_path as default_captions_path
 from .checks import CheckedCsv, check_csv
@@ -1396,7 +1395,8 @@ class App(tk.Tk):
     def command_environment(self) -> dict[str, str]:
         """The key goes this way, so it never shows in a command line, a log or a record."""
         key = self.server_key.get().strip()
-        return {**os.environ, KEY_VARIABLE: key} if key else dict(os.environ)
+        environment = {**os.environ, shutdown.WATCH_INPUT: "1"}
+        return {**environment, KEY_VARIABLE: key} if key else environment
 
     def prepare_rename_log_for_write(self) -> Path:
         configured = self.vars["rename_log"].get().strip()
@@ -1436,6 +1436,7 @@ class App(tk.Tk):
 
                 self.proc = subprocess.Popen(
                     args,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     encoding="utf-8",
@@ -1463,6 +1464,7 @@ class App(tk.Tk):
                 t_err.start()
 
                 rc = self.proc.wait()
+                self.proc.stdin.close()
                 t_out.join(timeout=0.5)
                 t_err.join(timeout=0.5)
                 self.output_queue.put(("done", str(rc)))
@@ -1649,10 +1651,7 @@ class App(tk.Tk):
             return
         try:
             self.console.write_events([("system", "\n[stop requested]\n")])
-            if os.name == "nt":
-                self.proc.send_signal(signal.CTRL_BREAK_EVENT)
-            else:
-                os.killpg(self.proc.pid, signal.SIGTERM)
+            self.proc.stdin.close()  # the command watches for this
         except Exception:
             try:
                 self.proc.terminate()

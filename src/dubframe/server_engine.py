@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import selectors
 import socket
 import threading
 import time
@@ -398,6 +399,7 @@ class ServerEngine:
             if self._stopping:  # stop() may have come just before this connection was listed
                 raise Stopped
             connection.request(method, self.address.path + page, data, headers)
+            self._wait_for_answer(connection.sock, seconds)
             answer = connection.getresponse()
             status, text = answer.status, answer.read().decode("utf-8", "replace")
         except TimeoutError:
@@ -416,6 +418,17 @@ class ServerEngine:
             return json.loads(text)
         except ValueError:
             return {}
+
+    def _wait_for_answer(self, sock: socket.socket, seconds: float) -> None:
+        """Wait in short steps, because Windows doesn't wake a thread whose connection is cut."""
+        until = time.monotonic() + seconds
+        with selectors.DefaultSelector() as selector:
+            selector.register(sock, selectors.EVENT_READ)
+            while not selector.select(0.1):
+                if self._stopping or shutdown.requested:
+                    raise Stopped
+                if time.monotonic() > until:
+                    raise TimeoutError
 
     def _sleep(self, seconds: float) -> None:
         until = time.monotonic() + seconds

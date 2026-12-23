@@ -18,7 +18,7 @@ Dubframe is one package, `src/dubframe`, with one command, `dubframe`.
 | `journal.py` | Records every change before it happens, in `rename_log.db`, with a readable copy in `rename_log.json` |
 | `captions.py` | Keeps finished captions, by the contents of the photo and the settings |
 | `folders.py` | Where the settings and captions are kept |
-| `shutdown.py` | Lets Ctrl+C stop a run after the photo it is on |
+| `shutdown.py` | Lets Ctrl+C, or the window's Stop button, end a run cleanly |
 
 A run goes scan, caption, propose, write the CSV, and stops there. Applying the CSV and undoing
 are separate runs, and neither needs a model.
@@ -43,6 +43,10 @@ fits both. What to know before changing it:
 
 `pipeline.py` prepares photos in one set of threads and asks in another, and gives the results in
 the order of the photos. Each caption is saved as soon as it arrives.
+
+The window stops a run by closing the pipe that is the command's standard input, because Windows
+can't send Ctrl+C to a command without a console. A wait for the server's answer is cut into short
+steps for a similar reason: closing a connection doesn't wake a waiting thread on Windows.
 
 `tests/stand_in_server.py` was written from the source code of both servers. It can't show how
 good or fast a real model is.
