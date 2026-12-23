@@ -1,3 +1,5 @@
+"""The window. Every action in it runs the ``dubframe`` command as a separate process."""
+
 from __future__ import annotations
 
 import csv
@@ -14,6 +16,9 @@ from collections import OrderedDict
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from .cli import parse_args
+from .proposals import CSV_FIELDS as BACKEND_CSV_COLUMNS
+
 try:
     from PIL import Image, ImageOps, ImageTk
 except Exception:  # pragma: no cover
@@ -26,28 +31,22 @@ try:
 except Exception:  # pragma: no cover
     external_slugify = None
 
+APP_TITLE = "Dubframe"
+CONFIG_FILE = "gui_settings.json"
+OLD_CONFIG_FILE = "qwen_renamer_gui_config.json"
 
-APP_TITLE = "Qwen Image Renamer GUI"
-CONFIG_FILE = "qwen_renamer_gui_config.json"
-DEFAULT_SCRIPT_NAME = "rename_by_content.py"
+# -P keeps Python from importing files that happen to sit in the current folder.
+COMMAND = [sys.executable, "-P", "-m", "dubframe"]
 
-BACKEND_DEFAULT_MODEL = "Qwen/Qwen3-VL-8B-Instruct"
-BACKEND_DEFAULT_QUANT = "4bit"
-BACKEND_DEFAULT_MAX_TOKENS = "32"
-BACKEND_DEFAULT_MAX_PIXELS = "3211264"
-BACKEND_DEFAULT_GPU = "0"
-BACKEND_DEFAULT_PREFETCH = "4"
-BACKEND_DEFAULT_LIMIT = "0"
-BACKEND_DEFAULT_MAX_SLUG = "90"
-BACKEND_CSV_COLUMNS = [
-    "source_path",
-    "caption",
-    "width",
-    "height",
-    "size_bytes",
-    "proposed_name",
-    "status",
-]
+_DEFAULTS = parse_args([])
+BACKEND_DEFAULT_MODEL = _DEFAULTS.model
+BACKEND_DEFAULT_QUANT = _DEFAULTS.quant
+BACKEND_DEFAULT_MAX_TOKENS = str(_DEFAULTS.max_new_tokens)
+BACKEND_DEFAULT_MAX_PIXELS = str(_DEFAULTS.max_pixels)
+BACKEND_DEFAULT_GPU = str(_DEFAULTS.gpu)
+BACKEND_DEFAULT_PREFETCH = str(_DEFAULTS.prefetch)
+BACKEND_DEFAULT_LIMIT = str(_DEFAULTS.limit)
+BACKEND_DEFAULT_MAX_SLUG = str(_DEFAULTS.max_slug_length)
 BACKEND_STATUSES = ("ready", "same-name", "error")
 
 THUMB_SIZE = (144, 144)
@@ -88,6 +87,15 @@ LIGHT = {
     "input": "#ffffff",
     "console": "#fafafa",
 }
+
+
+def settings_folder() -> Path:
+    """The user's own settings folder, so an upgrade or reinstall keeps the settings."""
+    if os.name == "nt":
+        base = os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming"
+        return Path(base) / "Dubframe"
+    base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(base) / "dubframe"
 
 
 def normalize_path(path_str: str) -> str:
@@ -628,11 +636,8 @@ class App(tk.Tk):
 
     def _build_variables(self) -> None:
         cwd = Path.cwd()
-        script_path = cwd / DEFAULT_SCRIPT_NAME
         self.vars = {
             "theme": tk.StringVar(value="dark"),
-            "script_path": tk.StringVar(value=str(script_path)),
-            "python_exe": tk.StringVar(value=sys.executable),
             "input_dir": tk.StringVar(value=str(cwd)),
             "csv_path": tk.StringVar(value=str(cwd / "proposals.csv")),
             "apply_csv_path": tk.StringVar(value=""),
@@ -882,24 +887,6 @@ class App(tk.Tk):
         parent.grid_columnconfigure(1, weight=1)
 
         row = 0
-        self._path_row(
-            parent,
-            row,
-            "Backend script",
-            "script_path",
-            filetypes=[("Python", "*.py"), ("All files", "*.*")],
-            is_file=True,
-        )
-        row += 1
-        self._path_row(
-            parent,
-            row,
-            "Python executable",
-            "python_exe",
-            filetypes=[("Executables", "*.exe"), ("All files", "*.*")],
-            is_file=True,
-        )
-        row += 1
         self._path_row(parent, row, "Input folder", "input_dir", is_file=False)
         row += 1
         self._path_row(
@@ -1172,7 +1159,7 @@ class App(tk.Tk):
         self.notes_text.insert(
             "1.0",
             "Backend alignment\n\n"
-            "• This GUI matches rename_by_content.py for CSV fields, statuses, and CLI flags.\n"
+            "• This window runs the dubframe command and shares its CSV fields and defaults.\n"
             "• Current backend statuses are: ready, same-name, error.\n"
             "• Exposed backend options now include prefetch, log-file, "
             "and verbosity levels 0/1/2.\n\n"
@@ -1294,15 +1281,6 @@ class App(tk.Tk):
             button.configure(state="disabled" if busy else "normal")
 
     def validate_paths(self, *, require_input: bool) -> bool:
-        script = Path(self.vars["script_path"].get().strip())
-        python_exe = Path(self.vars["python_exe"].get().strip())
-
-        if not script.is_file():
-            messagebox.showerror("Missing script", f"Backend script not found:\n{script}")
-            return False
-        if not python_exe.exists():
-            messagebox.showerror("Missing Python", f"Python executable not found:\n{python_exe}")
-            return False
         if require_input:
             input_dir = Path(self.vars["input_dir"].get().strip())
             if not input_dir.is_dir():
@@ -1336,10 +1314,7 @@ class App(tk.Tk):
         return True
 
     def build_common_args(self) -> list[str]:
-        args = [
-            self.vars["python_exe"].get().strip(),
-            self.vars["script_path"].get().strip(),
-        ]
+        args = [*COMMAND]
 
         def add_path(flag: str, key: str) -> None:
             value = self.vars[key].get().strip()
@@ -1496,11 +1471,7 @@ class App(tk.Tk):
     def run_probe(self) -> None:
         if not self.validate_paths(require_input=False):
             return
-        args = [
-            self.vars["python_exe"].get().strip(),
-            self.vars["script_path"].get().strip(),
-            "--probe",
-        ]
+        args = [*COMMAND, "--probe"]
         self.launch_command(args, "Running probe")
 
     def run_dry_run(self) -> None:
@@ -1544,8 +1515,7 @@ class App(tk.Tk):
 
         rename_log = self.prepare_rename_log_for_write()
         args = [
-            self.vars["python_exe"].get().strip(),
-            self.vars["script_path"].get().strip(),
+            *COMMAND,
             "--apply-csv",
             str(apply_csv_path),
             "--rename-log",
@@ -1594,12 +1564,7 @@ class App(tk.Tk):
             return
         if not messagebox.askyesno("Confirm undo", "Reverse renames from the current rename log?"):
             return
-        args = [
-            self.vars["python_exe"].get().strip(),
-            self.vars["script_path"].get().strip(),
-            "--undo",
-            str(rename_log_path),
-        ]
+        args = [*COMMAND, "--undo", str(rename_log_path)]
         log_file = self.vars["log_file"].get().strip()
         if log_file:
             args += ["--log-file", log_file]
@@ -1952,17 +1917,22 @@ class App(tk.Tk):
         open_in_system(folder)
 
     def config_path(self) -> Path:
-        return Path(__file__).with_name(CONFIG_FILE)
+        return settings_folder() / CONFIG_FILE
 
     def save_config(self) -> None:
         data = {name: var.get() for name, var in self.vars.items()}
         try:
-            self.config_path().write_text(json.dumps(data, indent=2), encoding="utf-8")
+            path = self.config_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data, indent=2), encoding="utf-8")
         except Exception as exc:
             self.append_system_log(f"[warning] failed to save config: {exc}\n")
 
     def load_config(self) -> None:
         path = self.config_path()
+        if not path.is_file():
+            # The old scripts kept their settings beside themselves. Start from those once.
+            path = Path.cwd() / OLD_CONFIG_FILE
         if not path.is_file():
             return
         try:
@@ -1997,7 +1967,3 @@ class App(tk.Tk):
 def main() -> None:
     app = App()
     app.mainloop()
-
-
-if __name__ == "__main__":
-    main()

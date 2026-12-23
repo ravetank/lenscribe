@@ -1,90 +1,84 @@
-# Lenscribe
+# Dubframe
 
-Rename images by their content using a local vision-language model.
+Rename photos by what is in them, using a vision model on your own computer.
+
+`IMG_4821.JPG` becomes something like `red-barn-in-a-snowy-field__4032x3024.jpg`. Nothing is
+renamed until you have seen the new names.
+
+> Dubframe used to be called Lenscribe. This repository still has the old name.
 
 ## Status
 
-Lenscribe is being prepared for a polished public open-source release with:
+Not released yet. Work towards v0.1.0 is under way, and undo is not finished: if the app is
+stopped partway through renaming, that run can't be undone. Until that is fixed, use `--copy`
+for photos you care about.
 
-- preview-first renaming
-- editable CSV review before apply
-- undo logging
-- local model inference
-- optional desktop GUI
+## Install
 
-## Planned main files
-
-Copy your real implementation files into the repository root or package layout next:
-
-- `rename_by_content.py`
-- `qwen_renamer_tkinter_gui.py`
-
-## Repository layout
-
-```text
-Lenscribe/
-├── .github/
-│   ├── ISSUE_TEMPLATE/
-│   │   ├── bug_report.md
-│   │   ├── config.yml
-│   │   └── feature_request.md
-│   ├── labels.yml
-│   ├── pull_request_template.md
-│   └── workflows/
-│       └── ci.yml
-├── assets/
-│   └── screenshots/
-├── docs/
-│   ├── architecture.md
-│   ├── release-checklist.md
-│   └── roadmap.md
-├── scripts/
-├── src/
-│   └── lenscribe/
-├── tests/
-├── .editorconfig
-├── .gitattributes
-├── .gitignore
-├── CHANGELOG.md
-├── CODE_OF_CONDUCT.md
-├── CONTRIBUTING.md
-├── LICENSE
-├── NOTICE
-├── README.md
-├── SECURITY.md
-└── pyproject.toml
-```
-
-## Suggested next moves
-
-1. Copy in your main implementation files
-2. Review `pyproject.toml`
-3. Replace placeholder author metadata
-4. Commit the bootstrap
-5. Create the GitHub repo
-6. Push `main`
-
-## Local setup
-
-### Git Bash on Windows
+You need [uv](https://docs.astral.sh/uv/) and Git. The commands are the same on Windows and
+Linux. uv fetches a suitable Python (3.12 or newer) by itself, so none has to be on PATH.
 
 ```bash
-python -m venv .venv
-source .venv/Scripts/activate
-python -m pip install --upgrade pip
-pip install -e .[dev]
-pytest -q
+git clone https://github.com/ravetank/lenscribe.git dubframe
+cd dubframe
+uv sync
+uv run --no-sync dubframe --version
 ```
 
-### Linux
+That is enough to open the window, apply a reviewed CSV and undo.
+
+Writing captions also needs the AI libraries, which are not installed for you, because the right
+PyTorch build depends on your graphics card. Get the PyTorch command for your card from
+[pytorch.org](https://pytorch.org/get-started/locally/), run it as `uv pip install ...`, then:
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -e .[dev]
-pytest -q
+uv pip install transformers accelerate bitsandbytes qwen-vl-utils
+uv run --no-sync dubframe --probe
 ```
+
+`--probe` shows whether PyTorch found the card. A later `uv sync` removes these libraries again;
+use `uv sync --inexact` to keep them. A lighter engine that needs none of this is planned for
+v0.1.0.
+
+## Use
+
+Open the window:
+
+```bash
+uv run --no-sync dubframe gui
+```
+
+Or work from the command line. Put `uv run --no-sync` in front of these too:
+
+```bash
+dubframe --input ./photos -v                 # write proposals.csv, rename nothing
+dubframe --apply-csv proposals.csv           # rename, using the CSV as you edited it
+dubframe --undo rename_log.json              # put the old names back
+dubframe --input ./photos --copy --output-dir ./renamed   # copy instead of rename
+dubframe --help                              # everything else
+```
+
+In `proposals.csv`, change `proposed_name` to pick another name, or delete a row to leave that
+photo alone.
+
+The window keeps its settings in `%APPDATA%\Dubframe` on Windows and `~/.config/dubframe` on
+Linux.
+
+## Coming from the old scripts
+
+| Before | Now |
+| --- | --- |
+| `python rename_by_content.py ...` | `dubframe ...`, with the same options |
+| `python qwen_renamer_tkinter_gui.py` | `dubframe gui` |
+
+The CSV, undo log and caption checkpoint keep their names and formats. The window reads your old
+settings the first time you start it from the folder that holds
+`qwen_renamer_gui_config.json`.
+
+## Working on it
+
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the setup and the tests, and
+[docs/architecture.md](docs/architecture.md) says which file does what.
 
 ## License
 
