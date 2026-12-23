@@ -4,25 +4,18 @@ Thanks for contributing to Lenscribe.
 
 ## Development setup
 
-### Linux
+You need [uv](https://docs.astral.sh/uv/) and Git. The commands are the same on Windows and
+Linux. uv fetches a suitable Python (3.12 or newer) by itself, so none has to be on PATH.
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -e .[dev]
-pytest -q
+uv sync --extra dev
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
 ```
 
-### Git Bash on Windows
-
-```bash
-python -m venv .venv
-source .venv/Scripts/activate
-python -m pip install --upgrade pip
-pip install -e .[dev]
-pytest -q
-```
+The tests use stand-ins for PyTorch and the vision model, so they need no GPU and download no
+model. Tests reported as `xfailed` are known faults. Each one names the plan step that fixes it.
 
 ## Pull requests
 

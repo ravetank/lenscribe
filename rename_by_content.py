@@ -19,17 +19,17 @@ import argparse
 import csv
 import json
 import logging
-import os
-from queue import Empty, Full, Queue
 import re
 import signal
 import sys
 import time
-from dataclasses import asdict, dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
+from queue import Empty, Full, Queue
 from shutil import copy2
 from threading import Event, Thread
-from typing import Any, Iterable
+from typing import Any
 
 import torch
 from PIL import Image, ImageOps
@@ -37,9 +37,19 @@ from slugify import slugify
 from tqdm import tqdm
 from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
-IMAGE_EXTENSIONS = frozenset({
-    ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".jfif",
-})
+IMAGE_EXTENSIONS = frozenset(
+    {
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".webp",
+        ".bmp",
+        ".gif",
+        ".tif",
+        ".tiff",
+        ".jfif",
+    }
+)
 
 DEFAULT_MODEL = "Qwen/Qwen3-VL-8B-Instruct"
 
@@ -49,7 +59,8 @@ PROMPT = (
     "Focus only on the main visible subject or scene. "
     "Include text only if it is central and clearly readable. "
     "Do not mention camera terms, artistic commentary, or uncertainty. "
-    "Do not say 'image', 'photo', 'picture', 'screenshot', 'showing', or 'featuring' unless absolutely necessary. "
+    "Do not say 'image', 'photo', 'picture', 'screenshot', 'showing', or 'featuring' "
+    "unless absolutely necessary. "
     "Do not include dimensions, dates, file extensions, quotes, emojis, or sentence punctuation."
 )
 
@@ -72,6 +83,7 @@ def configure_logging(verbosity: int, log_file: Path | None = None) -> None:
 
 
 # ── Data ─────────────────────────────────────────────────────────────────────
+
 
 @dataclass
 class Proposal:
@@ -105,6 +117,7 @@ class PreparedItem:
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
 
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="Rename images by visual content with Qwen3-VL.",
@@ -119,66 +132,159 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
 
     g_input = p.add_argument_group("input")
-    g_input.add_argument("--input", type=Path, default=Path("."), metavar="DIR",
-                         help="Folder to scan (default: current directory).")
-    g_input.add_argument("--recursive", action="store_true",
-                         help="Recurse into subfolders.")
-    g_input.add_argument("--limit", type=int, default=0, metavar="N",
-                         help="Process only the first N images (0 = unlimited).")
+    g_input.add_argument(
+        "--input",
+        type=Path,
+        default=Path("."),
+        metavar="DIR",
+        help="Folder to scan (default: current directory).",
+    )
+    g_input.add_argument("--recursive", action="store_true", help="Recurse into subfolders.")
+    g_input.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        metavar="N",
+        help="Process only the first N images (0 = unlimited).",
+    )
 
     g_model = p.add_argument_group("model")
-    g_model.add_argument("--model", default=DEFAULT_MODEL, metavar="ID",
-                         help=f"Hugging Face model ID (default: {DEFAULT_MODEL}).")
-    g_model.add_argument("--max-new-tokens", type=int, default=32, metavar="N",
-                         help="Max generated tokens (default: 32).")
-    g_model.add_argument("--quant", choices=["none", "8bit", "4bit"], default="4bit",
-                         help="bitsandbytes quantization (default: 4bit).")
-    g_model.add_argument("--prompt", type=str, default=None, metavar="TEXT",
-                         help="Override the default captioning prompt.")
-    g_model.add_argument("--max-pixels", type=int, default=3211264, metavar="N",
-                         help="Max image pixels for vision encoder (default: 3211264 ≈ 1792×1792). "
-                              "4096 patches × 28×28. Comfortable with 4bit quant on 24GB VRAM.")
-    g_model.add_argument("--gpu", type=int, default=0, metavar="ID",
-                         help="CUDA device index to pin model to (default: 0). "
-                              "Prevents device_map='auto' from splitting across multiple GPUs.")
-    g_model.add_argument("--prefetch", type=int, default=4, metavar="N",
-                         help="CPU preprocess queue depth (default: 4). "
-                              "Higher values can better overlap CPU decode with GPU inference.")
+    g_model.add_argument(
+        "--model",
+        default=DEFAULT_MODEL,
+        metavar="ID",
+        help=f"Hugging Face model ID (default: {DEFAULT_MODEL}).",
+    )
+    g_model.add_argument(
+        "--max-new-tokens",
+        type=int,
+        default=32,
+        metavar="N",
+        help="Max generated tokens (default: 32).",
+    )
+    g_model.add_argument(
+        "--quant",
+        choices=["none", "8bit", "4bit"],
+        default="4bit",
+        help="bitsandbytes quantization (default: 4bit).",
+    )
+    g_model.add_argument(
+        "--prompt",
+        type=str,
+        default=None,
+        metavar="TEXT",
+        help="Override the default captioning prompt.",
+    )
+    g_model.add_argument(
+        "--max-pixels",
+        type=int,
+        default=3211264,
+        metavar="N",
+        help="Max image pixels for vision encoder (default: 3211264 ≈ 1792×1792). "
+        "4096 patches × 28×28. Comfortable with 4bit quant on 24GB VRAM.",
+    )
+    g_model.add_argument(
+        "--gpu",
+        type=int,
+        default=0,
+        metavar="ID",
+        help="CUDA device index to pin model to (default: 0). "
+        "Prevents device_map='auto' from splitting across multiple GPUs.",
+    )
+    g_model.add_argument(
+        "--prefetch",
+        type=int,
+        default=4,
+        metavar="N",
+        help="CPU preprocess queue depth (default: 4). "
+        "Higher values can better overlap CPU decode with GPU inference.",
+    )
 
     g_output = p.add_argument_group("output")
-    g_output.add_argument("--csv", type=Path, default=Path("proposals.csv"), metavar="FILE",
-                          help="CSV preview path (default: proposals.csv).")
-    g_output.add_argument("--include-filesize", action="store_true",
-                          help="Append approximate file size like 3.4mb to stem.")
-    g_output.add_argument("--max-slug-length", type=int, default=90, metavar="N",
-                          help="Maximum character length for the caption slug (default: 90).")
+    g_output.add_argument(
+        "--csv",
+        type=Path,
+        default=Path("proposals.csv"),
+        metavar="FILE",
+        help="CSV preview path (default: proposals.csv).",
+    )
+    g_output.add_argument(
+        "--include-filesize",
+        action="store_true",
+        help="Append approximate file size like 3.4mb to stem.",
+    )
+    g_output.add_argument(
+        "--max-slug-length",
+        type=int,
+        default=90,
+        metavar="N",
+        help="Maximum character length for the caption slug (default: 90).",
+    )
 
     g_action = p.add_argument_group("actions (mutually exclusive)")
     gx = g_action.add_mutually_exclusive_group()
-    gx.add_argument("--apply", action="store_true",
-                    help="Rename files in-place (default is dry-run).")
-    gx.add_argument("--apply-csv", type=Path, default=None, metavar="FILE",
-                    help="Apply renames from a previously generated (and optionally edited) CSV.")
-    gx.add_argument("--copy", action="store_true",
-                    help="Copy renamed files to --output-dir instead of renaming.")
-    gx.add_argument("--undo", type=Path, default=None, metavar="LOG",
-                    help="Reverse renames using a rename log JSON.")
-    gx.add_argument("--probe", action="store_true",
-                    help="Print environment info and exit.")
+    gx.add_argument(
+        "--apply", action="store_true", help="Rename files in-place (default is dry-run)."
+    )
+    gx.add_argument(
+        "--apply-csv",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="Apply renames from a previously generated (and optionally edited) CSV.",
+    )
+    gx.add_argument(
+        "--copy",
+        action="store_true",
+        help="Copy renamed files to --output-dir instead of renaming.",
+    )
+    gx.add_argument(
+        "--undo",
+        type=Path,
+        default=None,
+        metavar="LOG",
+        help="Reverse renames using a rename log JSON.",
+    )
+    gx.add_argument("--probe", action="store_true", help="Print environment info and exit.")
 
     g_copy = p.add_argument_group("copy mode")
-    g_copy.add_argument("--output-dir", type=Path, default=None, metavar="DIR",
-                        help="Destination for --copy mode (required with --copy).")
+    g_copy.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Destination for --copy mode (required with --copy).",
+    )
 
     g_misc = p.add_argument_group("misc")
-    g_misc.add_argument("--checkpoint", type=Path, default=Path(".caption_checkpoint.json"),
-                        metavar="FILE", help="Checkpoint file for resume (default: .caption_checkpoint.json).")
-    g_misc.add_argument("--rename-log", type=Path, default=Path("rename_log.json"),
-                        metavar="FILE", help="Undo log path (default: rename_log.json).")
-    g_misc.add_argument("-v", "--verbose", action="count", default=0,
-                        help="Increase verbosity (-v info, -vv debug).")
-    g_misc.add_argument("--log-file", type=Path, default=None, metavar="FILE",
-                        help="Also write log messages to this file.")
+    g_misc.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=Path(".caption_checkpoint.json"),
+        metavar="FILE",
+        help="Checkpoint file for resume (default: .caption_checkpoint.json).",
+    )
+    g_misc.add_argument(
+        "--rename-log",
+        type=Path,
+        default=Path("rename_log.json"),
+        metavar="FILE",
+        help="Undo log path (default: rename_log.json).",
+    )
+    g_misc.add_argument(
+        "-v",
+        "--verbose",
+        action="count",
+        default=0,
+        help="Increase verbosity (-v info, -vv debug).",
+    )
+    g_misc.add_argument(
+        "--log-file",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="Also write log messages to this file.",
+    )
 
     args = p.parse_args(argv)
 
@@ -189,6 +295,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 # ── Environment ──────────────────────────────────────────────────────────────
+
 
 def probe_environment() -> int:
     print(f"Python:         {sys.version.split()[0]}")
@@ -204,6 +311,7 @@ def probe_environment() -> int:
 
 # ── File discovery ───────────────────────────────────────────────────────────
 
+
 def iter_images(root: Path, recursive: bool) -> Iterable[Path]:
     pattern = "**/*" if recursive else "*"
     for path in sorted(root.glob(pattern)):
@@ -213,10 +321,12 @@ def iter_images(root: Path, recursive: bool) -> Iterable[Path]:
 
 # ── Model loading ────────────────────────────────────────────────────────────
 
+
 def build_quant_config(mode: str):
     if mode == "none":
         return None
     from transformers import BitsAndBytesConfig
+
     if mode == "8bit":
         return BitsAndBytesConfig(load_in_8bit=True)
     return BitsAndBytesConfig(
@@ -228,7 +338,13 @@ def build_quant_config(mode: str):
 
 def load_model_and_processor(model_id: str, quant: str, max_pixels: int, gpu: int):
     device = f"cuda:{gpu}" if torch.cuda.is_available() else "cpu"
-    log.info("Loading model: %s (quant=%s, max_pixels=%d, device=%s)", model_id, quant, max_pixels, device)
+    log.info(
+        "Loading model: %s (quant=%s, max_pixels=%d, device=%s)",
+        model_id,
+        quant,
+        max_pixels,
+        device,
+    )
     t0 = time.monotonic()
 
     quantization_config = build_quant_config(quant)
@@ -247,7 +363,7 @@ def load_model_and_processor(model_id: str, quant: str, max_pixels: int, gpu: in
     model = Qwen3VLForConditionalGeneration.from_pretrained(model_id, **kwargs)
     processor = AutoProcessor.from_pretrained(
         model_id,
-        min_pixels=4 * 28 * 28,   # 3136 — model default floor
+        min_pixels=4 * 28 * 28,  # 3136 — model default floor
         max_pixels=max_pixels,
     )
 
@@ -284,13 +400,16 @@ def prepare_caption_inputs(
     ]
 
     text = processor.apply_chat_template(
-        message, tokenize=False, add_generation_prompt=True,
+        message,
+        tokenize=False,
+        add_generation_prompt=True,
         enable_thinking=False,  # skip reasoning chain — unnecessary for captions
     )
 
     # process_vision_info extracts PIL images from the message structure.
     # Import here to handle API differences across qwen_vl_utils versions.
     from qwen_vl_utils import process_vision_info
+
     image_inputs, video_inputs = process_vision_info(message)
 
     inputs = processor(
@@ -336,7 +455,7 @@ def generate_caption_from_inputs(
 
     # Trim input tokens from output
     trimmed = [
-        out[len(inp):] for inp, out in zip(inputs["input_ids"], generated_ids)
+        out[len(inp) :] for inp, out in zip(inputs["input_ids"], generated_ids, strict=False)
     ]
     decoded = processor.batch_decode(
         trimmed,
@@ -349,6 +468,7 @@ def generate_caption_from_inputs(
 
 
 # ── Caption cleaning ─────────────────────────────────────────────────────────
+
 
 def clean_caption(text: str) -> str:
     text = text.strip().lower()
@@ -384,6 +504,7 @@ def validate_caption(raw: str) -> str:
 
 
 # ── Filename building ────────────────────────────────────────────────────────
+
 
 def build_stem(
     caption: str,
@@ -430,6 +551,7 @@ def seed_reserved_set(directory: Path) -> set[str]:
 
 
 # ── Checkpoint / resume ──────────────────────────────────────────────────────
+
 
 def load_checkpoint(path: Path) -> dict[str, str]:
     """Load caption checkpoint: {absolute_image_path: raw_caption}."""
@@ -554,7 +676,7 @@ def collect_proposals(
 ) -> list[Proposal]:
     paths = list(iter_images(args.input, args.recursive))
     if args.limit > 0:
-        paths = paths[:args.limit]
+        paths = paths[: args.limit]
 
     if not paths:
         log.warning("No images found in %s", args.input)
@@ -634,35 +756,43 @@ def collect_proposals(
 
                 caption = validate_caption(raw_caption)
                 stem = build_stem(
-                    caption, work_item.width, work_item.height, work_item.size_bytes,
-                    args.include_filesize, args.max_slug_length,
+                    caption,
+                    work_item.width,
+                    work_item.height,
+                    work_item.size_bytes,
+                    args.include_filesize,
+                    args.max_slug_length,
                 )
                 new_name = make_unique_name(path.parent, stem, path.suffix, reserved)
                 status = "same-name" if new_name == path.name else "ready"
 
-                proposals.append(Proposal(
-                    source=str(path),
-                    caption=caption,
-                    stem=stem,
-                    width=work_item.width,
-                    height=work_item.height,
-                    size_bytes=work_item.size_bytes,
-                    new_name=new_name,
-                    status=status,
-                ))
+                proposals.append(
+                    Proposal(
+                        source=str(path),
+                        caption=caption,
+                        stem=stem,
+                        width=work_item.width,
+                        height=work_item.height,
+                        size_bytes=work_item.size_bytes,
+                        new_name=new_name,
+                        status=status,
+                    )
+                )
 
             except Exception as exc:
                 log.error("Failed on %s: %s", path, exc)
-                proposals.append(Proposal(
-                    source=str(path),
-                    caption=f"ERROR: {exc}",
-                    stem="",
-                    width=0,
-                    height=0,
-                    size_bytes=0,
-                    new_name=path.name,
-                    status="error",
-                ))
+                proposals.append(
+                    Proposal(
+                        source=str(path),
+                        caption=f"ERROR: {exc}",
+                        stem="",
+                        width=0,
+                        height=0,
+                        size_bytes=0,
+                        new_name=path.name,
+                        status="error",
+                    )
+                )
 
             progress.update(1)
 
@@ -678,7 +808,9 @@ def collect_proposals(
     save_checkpoint(args.checkpoint, checkpoint)
     log.info(
         "Captioning complete — %d new, %d cached, %d total",
-        new_captions, cached_captions, len(proposals),
+        new_captions,
+        cached_captions,
+        len(proposals),
     )
     return proposals
 
@@ -686,8 +818,13 @@ def collect_proposals(
 # ── CSV I/O ──────────────────────────────────────────────────────────────────
 
 CSV_FIELDS = [
-    "source_path", "caption", "width", "height",
-    "size_bytes", "proposed_name", "status",
+    "source_path",
+    "caption",
+    "width",
+    "height",
+    "size_bytes",
+    "proposed_name",
+    "status",
 ]
 
 
@@ -697,10 +834,17 @@ def write_csv(path: Path, proposals: list[Proposal]) -> None:
         writer = csv.writer(f)
         writer.writerow(CSV_FIELDS)
         for p in proposals:
-            writer.writerow([
-                p.source, p.caption, p.width, p.height,
-                p.size_bytes, p.new_name, p.status,
-            ])
+            writer.writerow(
+                [
+                    p.source,
+                    p.caption,
+                    p.width,
+                    p.height,
+                    p.size_bytes,
+                    p.new_name,
+                    p.status,
+                ]
+            )
     log.info("Wrote CSV: %s", path)
 
 
@@ -722,6 +866,7 @@ def read_csv(path: Path) -> list[tuple[Path, str]]:
 
 
 # ── Rename / copy execution ─────────────────────────────────────────────────
+
 
 def execute_renames(
     proposals: list[Proposal],
@@ -764,16 +909,17 @@ def execute_renames(
                 source.rename(target)
                 log.debug("Renamed: %s -> %s", source.name, target.name)
 
-            undo_log.append({
-                "original": str(source),
-                "renamed": str(target),
-                "mode": "copy" if copy_mode else "rename",
-            })
+            undo_log.append(
+                {
+                    "original": str(source),
+                    "renamed": str(target),
+                    "mode": "copy" if copy_mode else "rename",
+                }
+            )
             success += 1
 
         except OSError as exc:
-            log.error("Failed to %s %s: %s",
-                      "copy" if copy_mode else "rename", source, exc)
+            log.error("Failed to %s %s: %s", "copy" if copy_mode else "rename", source, exc)
             skipped += 1
 
     # Write undo log (append if it already exists)
@@ -786,7 +932,8 @@ def execute_renames(
 
     existing_log.extend(undo_log)
     rename_log_path.write_text(
-        json.dumps(existing_log, ensure_ascii=False, indent=2), encoding="utf-8",
+        json.dumps(existing_log, ensure_ascii=False, indent=2),
+        encoding="utf-8",
     )
     log.info("Undo log updated: %s (%d entries)", rename_log_path, len(existing_log))
 
@@ -803,9 +950,14 @@ def execute_from_csv(
     pairs = read_csv(csv_path)
     proposals = [
         Proposal(
-            source=str(src), caption="", stem="",
-            width=0, height=0, size_bytes=0,
-            new_name=name, status="ready",
+            source=str(src),
+            caption="",
+            stem="",
+            width=0,
+            height=0,
+            size_bytes=0,
+            new_name=name,
+            status="ready",
         )
         for src, name in pairs
     ]
@@ -862,6 +1014,7 @@ def undo_renames(log_path: Path) -> tuple[int, int]:
 
 # ── Entry point ──────────────────────────────────────────────────────────────
 
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     configure_logging(args.verbose, args.log_file)
@@ -887,8 +1040,10 @@ def main(argv: list[str] | None = None) -> int:
             log.error("CSV not found: %s", args.apply_csv)
             return 2
         success, skipped = execute_from_csv(
-            args.apply_csv, args.rename_log,
-            copy_mode=args.copy, output_dir=args.output_dir,
+            args.apply_csv,
+            args.rename_log,
+            copy_mode=args.copy,
+            output_dir=args.output_dir,
         )
         print(f"Applied: {success} | Skipped: {skipped}")
         return 0
@@ -898,7 +1053,9 @@ def main(argv: list[str] | None = None) -> int:
         log.error("Input path does not exist: %s", args.input)
         return 2
 
-    model, processor, device = load_model_and_processor(args.model, args.quant, args.max_pixels, args.gpu)
+    model, processor, device = load_model_and_processor(
+        args.model, args.quant, args.max_pixels, args.gpu
+    )
     proposals = collect_proposals(args, model, processor, device)
 
     if not proposals:
@@ -917,8 +1074,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     success, skipped = execute_renames(
-        proposals, args.rename_log,
-        copy_mode=args.copy, output_dir=args.output_dir,
+        proposals,
+        args.rename_log,
+        copy_mode=args.copy,
+        output_dir=args.output_dir,
     )
     verb = "Copied" if args.copy else "Renamed"
     print(f"{verb}: {success} | Skipped: {skipped}")
