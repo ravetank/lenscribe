@@ -3,21 +3,9 @@
 import json
 
 import pytest
-from helpers import known_fault, make_image, read_rows, snapshot, write_rows
+from helpers import apply_rows, make_image, snapshot
 
-
-@pytest.fixture
-def proposed(run, photos, work):
-    """Three photos and the untouched CSV proposed for them."""
-    for name, colour in (("a.png", "red"), ("b.png", "green"), ("c.png", "blue")):
-        make_image(photos / name, colour)
-    run("--input", photos)
-    return read_rows(work / "proposals.csv")
-
-
-def apply_rows(run, work, rows, **options):
-    write_rows(work / "edited.csv", rows, **options)
-    return run("--apply-csv", work / "edited.csv")
+from dubframe import changes
 
 
 def test_apply_renames_in_place(run, photos, work):
@@ -53,66 +41,8 @@ def test_only_ready_rows_are_applied(run, photos, work, proposed, status):
     assert snapshot(photos) == before
 
 
-def test_taken_and_repeated_names_never_overwrite(run, photos, work, proposed, capsys):
-    make_image(photos / "taken.png", "yellow")
-    before = snapshot(photos)
-    proposed[0]["proposed_name"] = "taken.png"
-    proposed[1]["proposed_name"] = "same.png"
-    proposed[2]["proposed_name"] = "same.png"
-
-    apply_rows(run, work, proposed)
-
-    after = snapshot(photos)
-    assert sorted(after.values()) == sorted(before.values())
-    assert after["taken.png"] == before["taken.png"]
-    assert after["same.png"] == before["b.png"]
-    assert "Applied: 1 | Skipped: 2" in capsys.readouterr().out
-
-
 def test_missing_csv_is_an_error(run, work):
     assert run("--apply-csv", work / "nowhere.csv") == 2
-
-
-@known_fault(6, "a folder path in a name stops the run partway", raises=ValueError)
-def test_bad_name_is_caught_before_any_rename(run, photos, work, proposed):
-    before = snapshot(photos)
-    proposed[1]["proposed_name"] = "sub/x.png"
-
-    apply_rows(run, work, proposed)
-
-    assert snapshot(photos) == before
-
-
-@known_fault(6, "a missing column crashes", raises=KeyError)
-def test_missing_column_is_reported(run, photos, work, proposed):
-    assert apply_rows(run, work, proposed, fields=["source_path", "status"]) != 0
-
-
-@known_fault(6, "a CSV saved by Excel as UTF-8 crashes", raises=KeyError)
-def test_csv_with_a_byte_order_mark_is_read(run, photos, work, proposed):
-    assert apply_rows(run, work, proposed, encoding="utf-8-sig") == 0
-    assert "plain-red-square__64x48.png" in snapshot(photos)
-
-
-@known_fault(6, "bad rows are accepted or dropped without a word")
-@pytest.mark.parametrize(
-    ("column", "value"),
-    [
-        ("proposed_name", ""),
-        ("proposed_name", "a.exe"),
-        ("proposed_name", "con.png"),
-        ("source_path", "gone.png"),
-    ],
-    ids=["blank name", "changed extension", "name Windows can't use", "missing photo"],
-)
-def test_bad_row_is_refused_and_reported(run, photos, work, proposed, column, value):
-    before = snapshot(photos)
-    proposed[0][column] = value
-
-    code = apply_rows(run, work, proposed)
-
-    assert code != 0
-    assert snapshot(photos) == before
 
 
 def test_ctrl_c_while_captioning_renames_nothing(run, photos, work, stop_after, capsys):
@@ -128,20 +58,46 @@ def test_ctrl_c_while_captioning_renames_nothing(run, photos, work, stop_after, 
     assert snapshot(photos) == before
 
 
-def test_every_run_leaves_a_readable_record(run, photos, work, proposed):
+def test_every_run_leaves_a_readable_record(run, photos, work, proposed, monkeypatch):
     proposed[2]["status"] = "error"
-    proposed[1]["proposed_name"] = "a.png"
-    first, *_ = rows = [proposed[1], proposed[0], proposed[2]]
-    apply_rows(run, work, rows)
+    real = changes.apply_change
+
+    def lose_a_photo(change):
+        if change.source.name == "b.png":
+            change.source.unlink()
+        return real(change)
+
+    monkeypatch.setattr(changes, "apply_change", lose_a_photo)
+    apply_rows(run, work, proposed)
 
     record = json.loads((work / "rename_log.json").read_text(encoding="utf-8"))
     (only,) = record["runs"]
     assert (only["action"], only["state"]) == ("rename", "applied")
     assert only["settings"]["apply_csv"] == str(work / "edited.csv")
     assert only["dubframe_version"]
-    skipped, done = only["changes"]
-    assert skipped["state"] == "skipped" and "already exists" in skipped["note"]
-    assert skipped["from"] == first["source_path"]
+    done, skipped = only["changes"]
+    assert skipped["state"] == "skipped" and "couldn't rename it" in skipped["note"]
+    assert skipped["from"] == proposed[1]["source_path"]
     assert done["state"] == "done"
     assert done["to"] == str(photos / proposed[0]["proposed_name"])
     assert only["counts"] == {"skipped": 1, "done": 1, "left_alone": 0}
+
+
+def test_a_name_taken_after_the_check_is_never_overwritten(
+    run, photos, work, proposed, monkeypatch, capsys
+):
+    before = snapshot(photos)
+    real = changes.apply_change
+
+    def take_the_name(change):
+        if change.source.name == "b.png":
+            make_image(change.target, "yellow")
+        return real(change)
+
+    monkeypatch.setattr(changes, "apply_change", take_the_name)
+    apply_rows(run, work, proposed)
+
+    after = snapshot(photos)
+    assert after["b.png"] == before["b.png"]
+    assert after["plain-green-square__64x48.png"] not in before.values()
+    assert "Applied: 2 | Skipped: 1" in capsys.readouterr().out

@@ -8,6 +8,7 @@ import pytest
 from helpers import make_image, read_rows, snapshot
 
 from dubframe.cli import parse_args
+from dubframe.proposals import CSV_FIELDS
 
 tk = pytest.importorskip("tkinter")
 gui = pytest.importorskip("dubframe.gui")
@@ -45,6 +46,7 @@ def window(shared_window, work, monkeypatch):
     use_settings_in(work / "settings", monkeypatch)
     monkeypatch.setattr(gui.messagebox, "askyesno", lambda *_a, **_k: True)
     monkeypatch.setattr(gui.messagebox, "showerror", lambda *a, **_k: pytest.fail(str(a)))
+    monkeypatch.setattr(gui.messagebox, "showwarning", lambda *a, **_k: pytest.fail(str(a)))
     for name, value in fresh.items():
         window.vars[name].set(value)
     window.set_csv_dirty(False)
@@ -67,7 +69,7 @@ def test_every_button_runs_a_command_dubframe_accepts(window, photos, monkeypatc
     commands = []
     monkeypatch.setattr(window, "launch_command", lambda args, _status: commands.append(args))
     window.vars["input_dir"].set(str(photos))
-    (photos / "proposals.csv").write_text("", encoding="utf-8")
+    (photos / "proposals.csv").write_text(",".join(CSV_FIELDS), encoding="utf-8")
     (photos / "rename_log.json").write_text("[]", encoding="utf-8")
 
     window.run_probe()
@@ -119,6 +121,67 @@ def test_review_edit_save_apply_and_undo(run, window, photos):
     assert "Restored: 2 | Failed: 0" in output
     after = snapshot(photos)
     assert {name: after.get(name) for name in before} == before
+
+
+@pytest.fixture
+def twelve_bad_names(run, window, photos):
+    """A reviewed CSV of 15 photos in which 12 names have a mistake."""
+    for number in range(15):
+        make_image(photos / f"{number:02}.png")
+    csv_path = photos / "proposals.csv"
+    run("--input", photos, "--csv", csv_path)
+    window.vars["input_dir"].set(str(photos))
+    window.load_csv(csv_path)
+    for index in range(12):
+        window._handle_table_edit(index, "a.exe")
+    assert window.save_csv()
+
+
+@pytest.mark.usefixtures("twelve_bad_names")
+@pytest.mark.parametrize("answer", [False, True])
+def test_bad_rows_are_shown_before_anything_runs(window, photos, monkeypatch, answer):
+    before = snapshot(photos)
+    asked = []
+
+    def ask(_title, question, **options):
+        assert options["default"] == "no"
+        asked.append(question)
+        return answer
+
+    monkeypatch.setattr(gui.messagebox, "askyesno", ask)
+    window.run_apply_csv()
+
+    (question,) = asked
+    assert "Row 2: a.exe must keep the extension .png" in question
+    assert "Row 11:" in question and "Row 12:" not in question
+    assert "and 2 more, listed in the console" in question
+    assert "apply the other 3?" in question
+    if answer:
+        assert "Applied: 3 | Skipped: 12" in finish(window)
+        assert {f"{number:02}.png" for number in range(12)} <= set(snapshot(photos))
+    else:
+        console = window.console.text.get("1.0", "end")
+        assert "Row 13: a.exe must keep the extension .png" in console
+        assert "Rows to fix: 12" in window.status_bar_var.get()
+        assert snapshot(photos) == before
+
+
+def test_a_csv_with_no_usable_row_starts_nothing(window, photos, monkeypatch):
+    errors = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda _title, text, **_k: errors.append(text))
+    monkeypatch.setattr(window, "launch_command", lambda *_: pytest.fail("a command started"))
+    window.vars["apply_csv_path"].set(str(photos / "proposals.csv"))
+
+    (photos / "proposals.csv").write_text("name,status", encoding="utf-8")
+    window.run_apply_csv()
+    (photos / "proposals.csv").write_text(
+        "source_path,proposed_name,status\ngone.png,x.png,ready", encoding="utf-8"
+    )
+    window.run_apply_csv()
+
+    assert "no column named source_path, proposed_name" in errors[0]
+    assert "Row 2: there is no photo at gone.png" in errors[1]
+    assert all("No photo was changed" in error for error in errors)
 
 
 def test_settings_survive_closing_the_window(window, monkeypatch):

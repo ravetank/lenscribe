@@ -3,6 +3,7 @@ import signal
 import pytest
 import torch
 import transformers
+from helpers import make_image, read_rows
 
 from dubframe import cli, shutdown
 
@@ -58,3 +59,12 @@ def stop_after():
         transformers.on_generate = press if count else None
 
     return _stop_after
+
+
+@pytest.fixture
+def proposed(run, photos, work):
+    """Three photos and the untouched CSV proposed for them."""
+    for name, colour in (("a.png", "red"), ("b.png", "green"), ("c.png", "blue")):
+        make_image(photos / name, colour)
+    run("--input", photos)
+    return read_rows(work / "proposals.csv")

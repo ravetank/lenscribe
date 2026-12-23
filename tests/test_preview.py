@@ -1,5 +1,7 @@
 """A dry run proposes names and changes nothing."""
 
+from pathlib import Path
+
 import pytest
 from helpers import known_fault, make_image, read_rows, snapshot, write_rows
 from PIL import Image
@@ -32,6 +34,8 @@ def test_dry_run_changes_no_photo_and_writes_the_csv(run, photos, work):
     assert snapshot(photos) == before
     rows = read_rows(work / "proposals.csv")
     assert list(rows[0]) == CSV_FIELDS
+    assert (work / "proposals.csv").read_bytes().startswith(b"\xef\xbb\xbf"), "Excel needs this"
+    assert rows[0]["source_path"] == str(photos / "a.png")
     assert [(row["proposed_name"], row["status"]) for row in rows] == [
         ("plain-red-square__64x48.png", "ready"),
         ("plain-green-square__80x60.jpg", "ready"),
@@ -136,18 +140,49 @@ def test_missing_input_folder_is_an_error(run, work):
     assert run("--input", work / "nowhere") == 2
 
 
-@known_fault(6, "a second dry run overwrites an edited CSV")
-def test_dry_run_keeps_an_edited_csv(run, photos, work):
+def test_dry_run_keeps_every_edited_csv(run, photos, work, capsys):
     make_image(photos / "a.png")
     run("--input", photos)
-    rows = read_rows(work / "proposals.csv")
-    rows[0]["proposed_name"] = "an-hour-of-edits.png"
-    write_rows(work / "proposals.csv", rows)
+    fresh = (work / "proposals.csv").read_bytes()
+    for number in (1, 2):
+        rows = read_rows(work / "proposals.csv")
+        rows[0]["proposed_name"] = f"an-hour-of-edits-{number}.png"
+        write_rows(work / "proposals.csv", rows)
+        edited = (work / "proposals.csv").read_bytes()
+
+        assert run("--input", photos) == 0
+
+        kept = work / f"proposals.old-{number}.csv"
+        assert kept.read_bytes() == edited
+        assert str(kept.name) in capsys.readouterr().out
+        assert (work / "proposals.csv").read_bytes() == fresh
+
+
+def test_dry_run_leaves_no_copies_of_an_unedited_csv(run, photos, work):
+    make_image(photos / "a.png")
+    run("--input", photos)
+    before = snapshot(work)
 
     run("--input", photos)
 
-    kept = [path.read_text(encoding="utf-8") for path in work.glob("*.csv*")]
-    assert any("an-hour-of-edits.png" in text for text in kept)
+    assert snapshot(work) == before
+
+
+def test_a_csv_that_cannot_be_written_stops_before_renaming(run, photos, work, monkeypatch, caplog):
+    make_image(photos / "a.png")
+    write_rows(work / "proposals.csv", [{"note": "open in Excel"}])
+    before = snapshot(work)
+
+    def locked(*_):
+        raise PermissionError(13, "used by another program")
+
+    monkeypatch.setattr(Path, "rename", locked)
+    assert run("--input", photos, "--apply") == 2
+
+    assert "used by another program" in caplog.text
+    after = snapshot(work)
+    assert {name: after.get(name) for name in before} == before
+    assert not list(work.glob(".*dubframe-part"))
 
 
 @known_fault(7, "a correctly named photo is renamed to __2")

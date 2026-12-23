@@ -33,14 +33,25 @@ def test_copy_needs_an_output_folder(run, photos):
     assert stopped.value.code == 2
 
 
-@known_fault(6, "a name with ../ writes outside the output folder")
-def test_copies_stay_inside_the_output_folder(work, photos):
-    source = make_image(photos / "a.png")
-    row = Proposal(str(source), "", "", 0, 0, 0, "../escaped.png", "ready")
+@pytest.mark.parametrize("name", ["../escaped.png", "..\\escaped.png", "C:escaped.png", ".."])
+def test_copies_stay_inside_the_output_folder(work, photos, name):
+    good, bad = (
+        Proposal(str(make_image(photos / file)), "", "", 0, 0, 0, new_name, "ready")
+        for file, new_name in (("a.png", "fine.png"), ("b.png", name))
+    )
+    before = snapshot(work)
 
-    execute_renames([row], work / "log.json", True, work / "out")
+    with pytest.raises(ValueError, match="not a plain file name"):
+        execute_renames([good, bad], work / "log.json", True, work / "out")
 
-    assert not (work / "escaped.png").exists()
+    assert snapshot(work) == before
+
+
+def test_the_longest_possible_name_can_be_copied(work, photos):
+    name = "\U0001f33b" * 62 + "abc.png"  # 255 bytes, the most Linux allows
+    row = Proposal(str(make_image(photos / "a.png")), "", "", 0, 0, 0, name, "ready")
+
+    assert execute_renames([row], work / "log.json", True, work / "out") == (1, 0)
 
 
 @known_fault(11, "the GUI sends --copy with --apply-csv, which is refused", raises=SystemExit)

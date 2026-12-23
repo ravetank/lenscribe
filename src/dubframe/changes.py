@@ -10,8 +10,9 @@ from pathlib import Path
 from shutil import copyfileobj, copystat
 
 from . import shutdown
+from .checks import differs_only_in_case, is_plain_name
 from .journal import Change, Journal, JournalError
-from .proposals import Proposal, read_csv
+from .proposals import Proposal
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +28,10 @@ def execute_renames(
 
     Returns (success_count, skip_count).
     """
+    for p in proposals:
+        if p.status == "ready" and not is_plain_name(p.new_name):
+            raise ValueError(f"{p.new_name!r} is not a plain file name")
+
     kind = "copy" if copy_mode else "rename"
     plan: list[Change] = []
     for p in proposals:
@@ -74,7 +79,7 @@ def execute_renames(
 
 def apply_change(change: Change) -> str:
     """Rename or copy one photo. Returns what went wrong, or an empty string."""
-    if change.target.exists():
+    if change.target.exists() and not differs_only_in_case(change.source, change.target):
         return f"{change.target} already exists"
     try:
         if change.kind == "copy":
@@ -89,7 +94,8 @@ def apply_change(change: Change) -> str:
 
 
 def partial_copy(target: Path) -> Path:
-    return target.with_name(f".{target.name[:200]}.dubframe-part")
+    # Cut so that it stays within 255 bytes, even where every letter takes four.
+    return target.with_name(f".{target.name[:60]}.dubframe-part")
 
 
 def copy_photo(source: Path, target: Path) -> None:
@@ -179,31 +185,6 @@ def same_contents(first: Path, second: Path) -> bool:
         return False
 
 
-def execute_from_csv(
-    csv_path: Path,
-    rename_log_path: Path,
-    copy_mode: bool = False,
-    output_dir: Path | None = None,
-    settings: dict | None = None,
-) -> tuple[int, int]:
-    """Apply renames from an edited CSV file."""
-    pairs = read_csv(csv_path)
-    proposals = [
-        Proposal(
-            source=str(src),
-            caption="",
-            stem="",
-            width=0,
-            height=0,
-            size_bytes=0,
-            new_name=name,
-            status="ready",
-        )
-        for src, name in pairs
-    ]
-    return execute_renames(proposals, rename_log_path, copy_mode, output_dir, settings)
-
-
 def undo_run(log_path: Path, number: int | None = None) -> tuple[int, int]:
     """Undo the latest run in the log, or the given one, last change first.
 
@@ -274,7 +255,7 @@ def undo_change(change: Change) -> str:
             if find_renamed(change) != source or change.is_someone_else(source):
                 return "that file is gone"
             log.debug("Already back: %s", source.name)
-        elif source.exists():
+        elif source.exists() and not differs_only_in_case(source, target):
             return f"another file now has the old name {source.name}"
         else:
             target.rename(source)

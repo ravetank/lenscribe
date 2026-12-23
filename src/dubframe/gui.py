@@ -17,7 +17,9 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import journal
+from .checks import CheckedCsv, check_csv
 from .cli import parse_args
+from .proposals import CSV_ENCODING, CsvError
 from .proposals import CSV_FIELDS as BACKEND_CSV_COLUMNS
 
 try:
@@ -39,6 +41,9 @@ OLD_CONFIG_FILE = "qwen_renamer_gui_config.json"
 # -P keeps Python from importing files that happen to sit in the current folder. UTF-8 lets the
 # log show file names in any language, on Windows too.
 COMMAND = [sys.executable, "-P", "-X", "utf8", "-m", "dubframe"]
+
+# A question box can't scroll, so the rest of a long list only goes in the console.
+MOST_PROBLEMS_SHOWN = 10
 
 _DEFAULTS = parse_args([])
 BACKEND_DEFAULT_MODEL = _DEFAULTS.model
@@ -1523,7 +1528,40 @@ class App(tk.Tk):
                 return
             args += ["--copy", "--output-dir", output_dir]
 
+        try:
+            checked = check_csv(
+                apply_csv_path, Path(output_dir) if self.vars["copy_mode"].get() else None
+            )
+        except CsvError as exc:
+            messagebox.showerror("CSV can't be used", f"{exc}.\n\nNo photo was changed.")
+            return
+        if checked.problems:
+            if not self.ask_to_skip_bad_rows(checked):
+                return
+            args.append("--skip-bad-rows")
+
         self.launch_command(args, "Applying CSV")
+
+    def ask_to_skip_bad_rows(self, checked: CheckedCsv) -> bool:
+        """List what is wrong with a CSV. Returns whether to go on with its other rows."""
+        lines = [f"Row {number}: {problem}" for number, problem in checked.problems]
+        self.console.clear()
+        self.console.write_events([("stderr", "\n".join(lines) + "\n")])
+        self.status_bar_var.set(f"No photo was changed. Rows to fix: {checked.bad_rows}")
+        shown = lines[:MOST_PROBLEMS_SHOWN]
+        if len(lines) > len(shown):
+            shown.append(f"... and {len(lines) - len(shown)} more, listed in the console")
+        listing = "\n".join(shown)
+        if not checked.ready:
+            messagebox.showerror("Rows to fix", f"{listing}\n\nNo photo was changed.")
+            return False
+        return messagebox.askyesno(
+            "Rows to fix",
+            f"{listing}\n\nNo photo was changed. Leave these rows out and apply the other "
+            f"{len(checked.ready)}? Choose No to fix them first.",
+            icon="warning",
+            default="no",
+        )
 
     def run_copy_mode(self) -> None:
         if not self.validate_paths(require_input=True):
@@ -1600,7 +1638,7 @@ class App(tk.Tk):
 
     def load_csv(self, path: Path) -> None:
         try:
-            with path.open("r", newline="", encoding="utf-8-sig") as handle:
+            with path.open("r", newline="", encoding=CSV_ENCODING) as handle:
                 reader = csv.DictReader(handle)
                 fieldnames = reader.fieldnames or []
                 missing = [name for name in BACKEND_CSV_COLUMNS if name not in fieldnames]
@@ -1630,7 +1668,7 @@ class App(tk.Tk):
         path = Path(path_text)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("w", newline="", encoding="utf-8") as handle:
+            with path.open("w", newline="", encoding=CSV_ENCODING) as handle:
                 writer = csv.DictWriter(handle, fieldnames=BACKEND_CSV_COLUMNS)
                 writer.writeheader()
                 for row in self.csv_rows:
