@@ -26,7 +26,7 @@ def _colour_name(image):
     pixel = image.getpixel((image.width // 2, image.height // 2))
     return min(
         COLOURS,
-        key=lambda name: sum(abs(a - b) for a, b in zip(COLOURS[name], pixel)),  # noqa: B905
+        key=lambda name: sum(abs(a - b) for a, b in zip(COLOURS[name], pixel, strict=True)),
     )
 
 

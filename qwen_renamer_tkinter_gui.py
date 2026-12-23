@@ -9,9 +9,9 @@ import signal
 import subprocess
 import sys
 import threading
+import tkinter as tk
 from collections import OrderedDict
 from pathlib import Path
-import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 try:
@@ -141,7 +141,9 @@ def human_bytes(text: str) -> str:
 def build_slug(text: str, max_length: int) -> str:
     cleaned = str(text or "").strip().lower()
     if external_slugify is not None:
-        result = external_slugify(cleaned, separator="-", lowercase=True, max_length=max_length).strip("-_")
+        result = external_slugify(
+            cleaned, separator="-", lowercase=True, max_length=max_length
+        ).strip("-_")
         return result or "untitled"
 
     pieces: list[str] = []
@@ -155,7 +157,11 @@ def build_slug(text: str, max_length: int) -> str:
                 pieces.append("-")
                 prev_dash = True
     result = "".join(pieces).strip("-")
-    return (result[:max_length].strip("-_") or "untitled") if max_length > 0 else (result or "untitled")
+    return (
+        (result[:max_length].strip("-_") or "untitled")
+        if max_length > 0
+        else (result or "untitled")
+    )
 
 
 def original_name_for(row: dict[str, str]) -> str:
@@ -163,7 +169,9 @@ def original_name_for(row: dict[str, str]) -> str:
 
 
 def row_changed(row: dict[str, str]) -> bool:
-    return bool(row.get("proposed_name", "")) and row.get("proposed_name", "") != original_name_for(row)
+    return bool(row.get("proposed_name", "")) and row.get("proposed_name", "") != original_name_for(
+        row
+    )
 
 
 def palette_for(theme_name: str) -> dict[str, str]:
@@ -287,7 +295,11 @@ class CsvTable(ttk.Frame):
         for idx in filtered_indices:
             row = rows[idx]
             status = str(row.get("status", "")).strip().lower()
-            dims = f"{row.get('width', '')}x{row.get('height', '')}" if row.get("width") and row.get("height") else ""
+            dims = (
+                f"{row.get('width', '')}x{row.get('height', '')}"
+                if row.get("width") and row.get("height")
+                else ""
+            )
             tags = [status] if status else []
             if row_changed(row):
                 tags.append("changed")
@@ -416,7 +428,9 @@ class ThumbnailBrowser(ttk.Frame):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
-        self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.inner.bind(
+            "<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        )
         self.canvas.bind("<Configure>", self._on_canvas_configure)
         self.configure_theme(palette)
 
@@ -645,9 +659,15 @@ class App(tk.Tk):
         }
 
     def _bind_variable_traces(self) -> None:
-        self.vars["theme"].trace_add("write", lambda *_: self._apply_theme(self.vars["theme"].get()))
-        self.vars["input_dir"].trace_add("write", lambda *_: self._refresh_derived_paths(force=False))
-        self.vars["follow_input_paths"].trace_add("write", lambda *_: self._refresh_derived_paths(force=True))
+        self.vars["theme"].trace_add(
+            "write", lambda *_: self._apply_theme(self.vars["theme"].get())
+        )
+        self.vars["input_dir"].trace_add(
+            "write", lambda *_: self._refresh_derived_paths(force=False)
+        )
+        self.vars["follow_input_paths"].trace_add(
+            "write", lambda *_: self._refresh_derived_paths(force=True)
+        )
 
     def _apply_theme(self, theme_name: str) -> None:
         palette = palette_for(theme_name)
@@ -660,17 +680,52 @@ class App(tk.Tk):
         self.style.configure(".", background=palette["panel"], foreground=palette["fg"])
         self.style.configure("TFrame", background=palette["bg"])
         self.style.configure("Card.TFrame", background=palette["panel"])
-        self.style.configure("Header.TLabel", background=palette["bg"], foreground=palette["fg"], font=("Segoe UI", 16, "bold"))
-        self.style.configure("Subheader.TLabel", background=palette["bg"], foreground=palette["muted"])
+        self.style.configure(
+            "Header.TLabel",
+            background=palette["bg"],
+            foreground=palette["fg"],
+            font=("Segoe UI", 16, "bold"),
+        )
+        self.style.configure(
+            "Subheader.TLabel", background=palette["bg"], foreground=palette["muted"]
+        )
         self.style.configure("TLabel", background=palette["panel"], foreground=palette["fg"])
-        self.style.configure("TLabelFrame", background=palette["panel"], foreground=palette["fg"], bordercolor=palette["border"])
-        self.style.configure("TLabelFrame.Label", background=palette["panel"], foreground=palette["fg"])
-        self.style.configure("TButton", background=palette["panel_alt"], foreground=palette["fg"], bordercolor=palette["border"], focusthickness=1, focuscolor=palette["accent"])
+        self.style.configure(
+            "TLabelFrame",
+            background=palette["panel"],
+            foreground=palette["fg"],
+            bordercolor=palette["border"],
+        )
+        self.style.configure(
+            "TLabelFrame.Label", background=palette["panel"], foreground=palette["fg"]
+        )
+        self.style.configure(
+            "TButton",
+            background=palette["panel_alt"],
+            foreground=palette["fg"],
+            bordercolor=palette["border"],
+            focusthickness=1,
+            focuscolor=palette["accent"],
+        )
         self.style.map("TButton", background=[("active", palette["accent_soft"])])
-        self.style.configure("Accent.TButton", background=palette["accent"], foreground=palette["fg"])
+        self.style.configure(
+            "Accent.TButton", background=palette["accent"], foreground=palette["fg"]
+        )
         self.style.map("Accent.TButton", background=[("active", palette["accent"])])
-        self.style.configure("TEntry", fieldbackground=palette["input"], foreground=palette["fg"], insertcolor=palette["fg"], bordercolor=palette["border"])
-        self.style.configure("TCombobox", fieldbackground=palette["input"], foreground=palette["fg"], bordercolor=palette["border"], arrowsize=14)
+        self.style.configure(
+            "TEntry",
+            fieldbackground=palette["input"],
+            foreground=palette["fg"],
+            insertcolor=palette["fg"],
+            bordercolor=palette["border"],
+        )
+        self.style.configure(
+            "TCombobox",
+            fieldbackground=palette["input"],
+            foreground=palette["fg"],
+            bordercolor=palette["border"],
+            arrowsize=14,
+        )
         self.style.map(
             "TCombobox",
             fieldbackground=[("readonly", palette["input"])],
@@ -681,16 +736,43 @@ class App(tk.Tk):
         self.style.configure("TCheckbutton", background=palette["panel"], foreground=palette["fg"])
         self.style.configure("TRadiobutton", background=palette["panel"], foreground=palette["fg"])
         self.style.configure("TNotebook", background=palette["bg"], borderwidth=0)
-        self.style.configure("TNotebook.Tab", background=palette["panel_alt"], foreground=palette["fg"], padding=(14, 8))
+        self.style.configure(
+            "TNotebook.Tab",
+            background=palette["panel_alt"],
+            foreground=palette["fg"],
+            padding=(14, 8),
+        )
         self.style.map("TNotebook.Tab", background=[("selected", palette["panel"])])
-        self.style.configure("Treeview", background=palette["tree"], fieldbackground=palette["tree"], foreground=palette["fg"], bordercolor=palette["border"], rowheight=26)
-        self.style.configure("Treeview.Heading", background=palette["panel_alt"], foreground=palette["fg"], bordercolor=palette["border"])
-        self.style.map("Treeview", background=[("selected", palette["accent"])], foreground=[("selected", palette["fg"])])
-        self.style.configure("Vertical.TScrollbar", background=palette["panel_alt"], troughcolor=palette["panel"])
-        self.style.configure("Horizontal.TScrollbar", background=palette["panel_alt"], troughcolor=palette["panel"])
+        self.style.configure(
+            "Treeview",
+            background=palette["tree"],
+            fieldbackground=palette["tree"],
+            foreground=palette["fg"],
+            bordercolor=palette["border"],
+            rowheight=26,
+        )
+        self.style.configure(
+            "Treeview.Heading",
+            background=palette["panel_alt"],
+            foreground=palette["fg"],
+            bordercolor=palette["border"],
+        )
+        self.style.map(
+            "Treeview",
+            background=[("selected", palette["accent"])],
+            foreground=[("selected", palette["fg"])],
+        )
+        self.style.configure(
+            "Vertical.TScrollbar", background=palette["panel_alt"], troughcolor=palette["panel"]
+        )
+        self.style.configure(
+            "Horizontal.TScrollbar", background=palette["panel_alt"], troughcolor=palette["panel"]
+        )
         self.style.configure("TPanedwindow", background=palette["bg"])
         self.style.configure("Sash", sashthickness=6, background=palette["border"])
-        self.style.configure("TProgressbar", background=palette["accent"], troughcolor=palette["panel_alt"])
+        self.style.configure(
+            "TProgressbar", background=palette["accent"], troughcolor=palette["panel_alt"]
+        )
         self.style.configure("Status.TLabel", background=palette["bg"], foreground=palette["muted"])
 
         if hasattr(self, "console"):
@@ -721,14 +803,21 @@ class App(tk.Tk):
         ttk.Label(header, text=APP_TITLE, style="Header.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Label(
             header,
-            text="Review, edit, preview, and apply Qwen rename proposals with backend-accurate CLI coverage.",
+            text=(
+                "Review, edit, preview, and apply Qwen rename proposals "
+                "with backend-accurate CLI coverage."
+            ),
             style="Subheader.TLabel",
         ).grid(row=1, column=0, sticky="w", pady=(2, 8))
 
         theme_box = ttk.Frame(header)
         theme_box.grid(row=0, column=1, rowspan=2, sticky="e")
-        ttk.Radiobutton(theme_box, text="Dark", variable=self.vars["theme"], value="dark").grid(row=0, column=0, padx=(0, 8))
-        ttk.Radiobutton(theme_box, text="Light", variable=self.vars["theme"], value="light").grid(row=0, column=1)
+        ttk.Radiobutton(theme_box, text="Dark", variable=self.vars["theme"], value="dark").grid(
+            row=0, column=0, padx=(0, 8)
+        )
+        ttk.Radiobutton(theme_box, text="Light", variable=self.vars["theme"], value="light").grid(
+            row=0, column=1
+        )
 
         self.notebook = ttk.Notebook(self)
         self.notebook.grid(row=1, column=0, sticky="nsew", padx=14, pady=12)
@@ -779,8 +868,12 @@ class App(tk.Tk):
         status_bar = ttk.Frame(bottom)
         status_bar.grid(row=2, column=0, sticky="ew", pady=(0, 8))
         status_bar.grid_columnconfigure(0, weight=1)
-        ttk.Label(status_bar, textvariable=self.status_bar_var, style="Status.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(status_bar, textvariable=self.csv_dirty_var, style="Status.TLabel").grid(row=0, column=1, sticky="e")
+        ttk.Label(status_bar, textvariable=self.status_bar_var, style="Status.TLabel").grid(
+            row=0, column=0, sticky="w"
+        )
+        ttk.Label(status_bar, textvariable=self.csv_dirty_var, style="Status.TLabel").grid(
+            row=0, column=1, sticky="e"
+        )
 
         self.console = LogConsole(bottom, self.palette)
         self.console.grid(row=3, column=0, sticky="nsew")
@@ -789,36 +882,95 @@ class App(tk.Tk):
         parent.grid_columnconfigure(1, weight=1)
 
         row = 0
-        self._path_row(parent, row, "Backend script", "script_path", filetypes=[("Python", "*.py"), ("All files", "*.*")], is_file=True)
+        self._path_row(
+            parent,
+            row,
+            "Backend script",
+            "script_path",
+            filetypes=[("Python", "*.py"), ("All files", "*.*")],
+            is_file=True,
+        )
         row += 1
-        self._path_row(parent, row, "Python executable", "python_exe", filetypes=[("Executables", "*.exe"), ("All files", "*.*")], is_file=True)
+        self._path_row(
+            parent,
+            row,
+            "Python executable",
+            "python_exe",
+            filetypes=[("Executables", "*.exe"), ("All files", "*.*")],
+            is_file=True,
+        )
         row += 1
         self._path_row(parent, row, "Input folder", "input_dir", is_file=False)
         row += 1
-        self._path_row(parent, row, "Preview CSV", "csv_path", filetypes=[("CSV", "*.csv"), ("All files", "*.*")], is_file=True, save=True)
+        self._path_row(
+            parent,
+            row,
+            "Preview CSV",
+            "csv_path",
+            filetypes=[("CSV", "*.csv"), ("All files", "*.*")],
+            is_file=True,
+            save=True,
+        )
         row += 1
-        self._path_row(parent, row, "Apply CSV", "apply_csv_path", filetypes=[("CSV", "*.csv"), ("All files", "*.*")], is_file=True)
+        self._path_row(
+            parent,
+            row,
+            "Apply CSV",
+            "apply_csv_path",
+            filetypes=[("CSV", "*.csv"), ("All files", "*.*")],
+            is_file=True,
+        )
         row += 1
-        self._path_row(parent, row, "Rename log template", "rename_log", filetypes=[("JSON", "*.json"), ("All files", "*.*")], is_file=True, save=True)
+        self._path_row(
+            parent,
+            row,
+            "Rename log template",
+            "rename_log",
+            filetypes=[("JSON", "*.json"), ("All files", "*.*")],
+            is_file=True,
+            save=True,
+        )
         row += 1
-        self._path_row(parent, row, "Checkpoint", "checkpoint", filetypes=[("JSON", "*.json"), ("All files", "*.*")], is_file=True, save=True)
+        self._path_row(
+            parent,
+            row,
+            "Checkpoint",
+            "checkpoint",
+            filetypes=[("JSON", "*.json"), ("All files", "*.*")],
+            is_file=True,
+            save=True,
+        )
         row += 1
         self._path_row(parent, row, "Copy output folder", "output_dir", is_file=False)
         row += 1
-        self._path_row(parent, row, "Backend log file", "log_file", filetypes=[("Log", "*.log"), ("Text", "*.txt"), ("All files", "*.*")], is_file=True, save=True)
+        self._path_row(
+            parent,
+            row,
+            "Backend log file",
+            "log_file",
+            filetypes=[("Log", "*.log"), ("Text", "*.txt"), ("All files", "*.*")],
+            is_file=True,
+            save=True,
+        )
         row += 1
 
-        ttk.Separator(parent, orient="horizontal").grid(row=row, column=0, columnspan=3, sticky="ew", pady=12)
+        ttk.Separator(parent, orient="horizontal").grid(
+            row=row, column=0, columnspan=3, sticky="ew", pady=12
+        )
         row += 1
 
         self._entry_row(parent, row, "Model", "model")
         row += 1
 
-        ttk.Label(parent, text="Quantization").grid(row=row, column=0, sticky="w", pady=4, padx=(0, 12))
+        ttk.Label(parent, text="Quantization").grid(
+            row=row, column=0, sticky="w", pady=4, padx=(0, 12)
+        )
         quant_frame = ttk.Frame(parent)
         quant_frame.grid(row=row, column=1, sticky="w", pady=4)
         for idx, value in enumerate(("none", "8bit", "4bit")):
-            ttk.Radiobutton(quant_frame, text=value, value=value, variable=self.vars["quant"]).grid(row=0, column=idx, padx=(0, 10))
+            ttk.Radiobutton(quant_frame, text=value, value=value, variable=self.vars["quant"]).grid(
+                row=0, column=idx, padx=(0, 10)
+            )
         row += 1
 
         numeric = ttk.Frame(parent)
@@ -838,10 +990,18 @@ class App(tk.Tk):
 
         flags = ttk.Frame(parent)
         flags.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(10, 0))
-        ttk.Checkbutton(flags, text="Recursive", variable=self.vars["recursive"]).grid(row=0, column=0, padx=(0, 10))
-        ttk.Checkbutton(flags, text="Include filesize", variable=self.vars["include_filesize"]).grid(row=0, column=1, padx=(0, 10))
-        ttk.Checkbutton(flags, text="Auto-load CSV after run", variable=self.vars["auto_load_csv"]).grid(row=0, column=2, padx=(0, 10))
-        ttk.Checkbutton(flags, text="Switch to Review after run", variable=self.vars["auto_open_review"]).grid(row=0, column=3, padx=(0, 10))
+        ttk.Checkbutton(flags, text="Recursive", variable=self.vars["recursive"]).grid(
+            row=0, column=0, padx=(0, 10)
+        )
+        ttk.Checkbutton(
+            flags, text="Include filesize", variable=self.vars["include_filesize"]
+        ).grid(row=0, column=1, padx=(0, 10))
+        ttk.Checkbutton(
+            flags, text="Auto-load CSV after run", variable=self.vars["auto_load_csv"]
+        ).grid(row=0, column=2, padx=(0, 10))
+        ttk.Checkbutton(
+            flags, text="Switch to Review after run", variable=self.vars["auto_open_review"]
+        ).grid(row=0, column=3, padx=(0, 10))
         row += 1
 
         more_flags = ttk.Frame(parent)
@@ -857,7 +1017,13 @@ class App(tk.Tk):
             variable=self.vars["copy_mode"],
         ).grid(row=0, column=1, padx=(0, 12))
         ttk.Label(more_flags, text="Verbosity").grid(row=0, column=2, padx=(16, 8))
-        verbosity = ttk.Combobox(more_flags, width=14, state="readonly", textvariable=self.vars["verbosity"], values=["0", "1", "2"])
+        verbosity = ttk.Combobox(
+            more_flags,
+            width=14,
+            state="readonly",
+            textvariable=self.vars["verbosity"],
+            values=["0", "1", "2"],
+        )
         verbosity.grid(row=0, column=3, sticky="w")
 
     def _build_review_tab(self, parent: ttk.Frame) -> None:
@@ -885,7 +1051,13 @@ class App(tk.Tk):
 
         ttk.Label(filters, text="Status filter").grid(row=0, column=0, sticky="w", padx=(0, 6))
         self.status_filter_var = tk.StringVar(value="all")
-        self.status_filter_combo = ttk.Combobox(filters, state="readonly", width=12, textvariable=self.status_filter_var, values=["all", *BACKEND_STATUSES])
+        self.status_filter_combo = ttk.Combobox(
+            filters,
+            state="readonly",
+            width=12,
+            textvariable=self.status_filter_var,
+            values=["all", *BACKEND_STATUSES],
+        )
         self.status_filter_combo.grid(row=0, column=1, sticky="w", padx=(0, 12))
         self.status_filter_combo.bind("<<ComboboxSelected>>", lambda e: self.apply_review_filters())
 
@@ -896,9 +1068,12 @@ class App(tk.Tk):
         search_entry.bind("<KeyRelease>", lambda e: self.apply_review_filters())
 
         self.only_changed_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(filters, text="Only changed names", variable=self.only_changed_var, command=self.apply_review_filters).grid(
-            row=0, column=4, sticky="w", padx=(0, 12)
-        )
+        ttk.Checkbutton(
+            filters,
+            text="Only changed names",
+            variable=self.only_changed_var,
+            command=self.apply_review_filters,
+        ).grid(row=0, column=4, sticky="w", padx=(0, 12))
 
         self.stats_var = tk.StringVar(value="0 rows")
         ttk.Label(filters, textvariable=self.stats_var).grid(row=0, column=5, sticky="e")
@@ -927,7 +1102,12 @@ class App(tk.Tk):
         thumbs_tab.grid_columnconfigure(0, weight=1)
         thumbs_tab.grid_rowconfigure(0, weight=1)
 
-        self.csv_table = CsvTable(table_tab, self.palette, on_select=self._handle_table_select, on_edit=self._handle_table_edit)
+        self.csv_table = CsvTable(
+            table_tab,
+            self.palette,
+            on_select=self._handle_table_select,
+            on_edit=self._handle_table_edit,
+        )
         self.csv_table.grid(row=0, column=0, sticky="nsew")
 
         self.thumbnail_browser = ThumbnailBrowser(
@@ -960,7 +1140,9 @@ class App(tk.Tk):
         self.proposed_entry = ttk.Entry(meta, textvariable=self.selected_vars["proposed_name"])
         self.proposed_entry.grid(row=2, column=1, sticky="ew", pady=4)
         self.proposed_entry.bind("<Return>", lambda e: self.commit_selected_proposed_name())
-        ttk.Button(meta, text="Commit", command=self.commit_selected_proposed_name).grid(row=2, column=2, padx=(8, 0), pady=4)
+        ttk.Button(meta, text="Commit", command=self.commit_selected_proposed_name).grid(
+            row=2, column=2, padx=(8, 0), pady=4
+        )
 
         self._readonly_meta_row(meta, 3, "Status", "status")
         self._readonly_meta_row(meta, 4, "Dimensions", "dimensions")
@@ -992,7 +1174,8 @@ class App(tk.Tk):
             "Backend alignment\n\n"
             "• This GUI matches rename_by_content.py for CSV fields, statuses, and CLI flags.\n"
             "• Current backend statuses are: ready, same-name, error.\n"
-            "• Exposed backend options now include prefetch, log-file, and verbosity levels 0/1/2.\n\n"
+            "• Exposed backend options now include prefetch, log-file, "
+            "and verbosity levels 0/1/2.\n\n"
             "Workflow\n\n"
             "1. Dry Run → CSV to caption images and write proposals.csv.\n"
             "2. Review or edit proposed_name in Table or Thumbnail view.\n"
@@ -1000,13 +1183,16 @@ class App(tk.Tk):
             "4. Apply Existing CSV or Run and Apply.\n\n"
             "Path behavior\n\n"
             "• Preview CSV now follows the input folder root by default.\n"
-            "• Checkpoint, rename-log template, and output folder can follow the input folder too.\n"
-            "• Rename logs auto-iterate so new runs do not append into an older log by accident.\n\n"
+            "• Checkpoint, rename-log template, and output folder "
+            "can follow the input folder too.\n"
+            "• Rename logs auto-iterate so new runs do not append "
+            "into an older log by accident.\n\n"
             "Practical notes\n\n"
             "• Max tokens default is 32 to match the backend.\n"
             "• Prefetch overlaps CPU decode with GPU work in the backend.\n"
             "• If VRAM gets tight, reduce max pixels before anything else.\n"
-            "• Slugify selected caption uses python-slugify when available so manual edits stay close to backend naming.\n"
+            "• Slugify selected caption uses python-slugify when available "
+            "so manual edits stay close to backend naming.\n",
         )
         self.notes_text.configure(state="disabled")
         self._apply_theme(self.vars["theme"].get())
@@ -1028,24 +1214,32 @@ class App(tk.Tk):
         ttk.Button(
             parent,
             text="Browse",
-            command=lambda: self.browse_path(var_name, filetypes=filetypes, is_file=is_file, save=save),
+            command=lambda: self.browse_path(
+                var_name, filetypes=filetypes, is_file=is_file, save=save
+            ),
         ).grid(row=row, column=2, sticky="e", padx=(8, 0), pady=4)
 
     def _entry_row(self, parent: ttk.Frame, row: int, label: str, var_name: str) -> None:
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=4, padx=(0, 12))
-        ttk.Entry(parent, textvariable=self.vars[var_name]).grid(row=row, column=1, sticky="ew", pady=4)
+        ttk.Entry(parent, textvariable=self.vars[var_name]).grid(
+            row=row, column=1, sticky="ew", pady=4
+        )
 
     def _mini_entry(self, parent: ttk.Frame, col: int, label: str, var_name: str) -> None:
         ttk.Label(parent, text=label).grid(row=0, column=col, sticky="w", padx=(0, 6), pady=4)
-        ttk.Entry(parent, width=10, textvariable=self.vars[var_name]).grid(row=0, column=col + 1, sticky="ew", padx=(0, 14), pady=4)
+        ttk.Entry(parent, width=10, textvariable=self.vars[var_name]).grid(
+            row=0, column=col + 1, sticky="ew", padx=(0, 14), pady=4
+        )
 
     def _readonly_meta_row(self, parent: ttk.Frame, row: int, label: str, key: str) -> None:
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="nw", padx=(0, 8), pady=4)
-        ttk.Label(parent, textvariable=self.selected_vars[key], wraplength=420, justify="left").grid(
-            row=row, column=1, columnspan=2, sticky="w", pady=4
-        )
+        ttk.Label(
+            parent, textvariable=self.selected_vars[key], wraplength=420, justify="left"
+        ).grid(row=row, column=1, columnspan=2, sticky="w", pady=4)
 
-    def browse_path(self, var_name: str, *, filetypes=None, is_file: bool, save: bool = False) -> None:
+    def browse_path(
+        self, var_name: str, *, filetypes=None, is_file: bool, save: bool = False
+    ) -> None:
         current = normalize_path(self.vars[var_name].get().strip())
         initial_dir = str(Path(current).parent) if current else str(Path.cwd())
 
@@ -1094,7 +1288,7 @@ class App(tk.Tk):
             self.progress.stop()
             self.btn_stop.configure(state="disabled")
 
-        for idx, button in enumerate(self.action_buttons):
+        for button in self.action_buttons:
             if button is self.btn_stop:
                 continue
             button.configure(state="disabled" if busy else "normal")
@@ -1112,7 +1306,9 @@ class App(tk.Tk):
         if require_input:
             input_dir = Path(self.vars["input_dir"].get().strip())
             if not input_dir.is_dir():
-                messagebox.showerror("Missing input folder", f"Input folder not found:\n{input_dir}")
+                messagebox.showerror(
+                    "Missing input folder", f"Input folder not found:\n{input_dir}"
+                )
                 return False
         return self.validate_numeric_settings()
 
@@ -1126,7 +1322,7 @@ class App(tk.Tk):
             ("max_slug_length", "Max slug length", 1, int(BACKEND_DEFAULT_MAX_SLUG)),
             ("verbosity", "Verbosity", 0, 0),
         ]
-        for key, label, minimum, default in checks:
+        for key, label, minimum, _default in checks:
             raw = self.vars[key].get()
             try:
                 value = int(str(raw).strip())
@@ -1166,12 +1362,21 @@ class App(tk.Tk):
         if prompt:
             args += ["--prompt", prompt]
 
-        args += ["--max-new-tokens", self.vars["max_new_tokens"].get().strip() or BACKEND_DEFAULT_MAX_TOKENS]
-        args += ["--max-pixels", self.vars["max_pixels"].get().strip() or BACKEND_DEFAULT_MAX_PIXELS]
+        args += [
+            "--max-new-tokens",
+            self.vars["max_new_tokens"].get().strip() or BACKEND_DEFAULT_MAX_TOKENS,
+        ]
+        args += [
+            "--max-pixels",
+            self.vars["max_pixels"].get().strip() or BACKEND_DEFAULT_MAX_PIXELS,
+        ]
         args += ["--gpu", self.vars["gpu"].get().strip() or BACKEND_DEFAULT_GPU]
         args += ["--prefetch", self.vars["prefetch"].get().strip() or BACKEND_DEFAULT_PREFETCH]
         args += ["--limit", self.vars["limit"].get().strip() or BACKEND_DEFAULT_LIMIT]
-        args += ["--max-slug-length", self.vars["max_slug_length"].get().strip() or BACKEND_DEFAULT_MAX_SLUG]
+        args += [
+            "--max-slug-length",
+            self.vars["max_slug_length"].get().strip() or BACKEND_DEFAULT_MAX_SLUG,
+        ]
 
         if self.vars["recursive"].get():
             args.append("--recursive")
@@ -1184,7 +1389,11 @@ class App(tk.Tk):
 
     def prepare_rename_log_for_write(self) -> Path:
         configured = self.vars["rename_log"].get().strip()
-        base = Path(configured) if configured else Path(self.vars["input_dir"].get().strip() or ".") / "rename_log.json"
+        base = (
+            Path(configured)
+            if configured
+            else Path(self.vars["input_dir"].get().strip() or ".") / "rename_log.json"
+        )
         chosen = iterated_path(base)
         chosen.parent.mkdir(parents=True, exist_ok=True)
         self.vars["rename_log"].set(str(chosen))
@@ -1206,7 +1415,9 @@ class App(tk.Tk):
                 creationflags = 0
                 popen_kwargs: dict[str, object] = {}
                 if os.name == "nt":
-                    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+                        subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+                    )
                 else:
                     popen_kwargs["start_new_session"] = True
 
@@ -1228,8 +1439,12 @@ class App(tk.Tk):
                     for line in stream:
                         self.output_queue.put((tag, line))
 
-                t_out = threading.Thread(target=pump, args=(self.proc.stdout, "stdout"), daemon=True)
-                t_err = threading.Thread(target=pump, args=(self.proc.stderr, "stderr"), daemon=True)
+                t_out = threading.Thread(
+                    target=pump, args=(self.proc.stdout, "stdout"), daemon=True
+                )
+                t_err = threading.Thread(
+                    target=pump, args=(self.proc.stderr, "stderr"), daemon=True
+                )
                 t_out.start()
                 t_err.start()
 
@@ -1298,7 +1513,9 @@ class App(tk.Tk):
     def run_apply_now(self) -> None:
         if not self.validate_paths(require_input=True):
             return
-        if not messagebox.askyesno("Confirm rename", "This will caption and rename files immediately. Continue?"):
+        if not messagebox.askyesno(
+            "Confirm rename", "This will caption and rename files immediately. Continue?"
+        ):
             return
         self.prepare_rename_log_for_write()
         args = self.build_common_args() + ["--apply"]
@@ -1306,7 +1523,9 @@ class App(tk.Tk):
 
     def run_apply_csv(self) -> None:
         if self.dirty_csv:
-            if not messagebox.askyesno("Unsaved edits", "The CSV has unsaved edits. Save it first?"):
+            if not messagebox.askyesno(
+                "Unsaved edits", "The CSV has unsaved edits. Save it first?"
+            ):
                 return
             if not self.save_csv():
                 return
@@ -1343,7 +1562,9 @@ class App(tk.Tk):
         if self.vars["copy_mode"].get():
             output_dir = self.vars["output_dir"].get().strip()
             if not output_dir:
-                messagebox.showerror("Missing output folder", "Copy mode is enabled but no output folder is set.")
+                messagebox.showerror(
+                    "Missing output folder", "Copy mode is enabled but no output folder is set."
+                )
                 return
             args += ["--copy", "--output-dir", output_dir]
 
@@ -1473,7 +1694,11 @@ class App(tk.Tk):
             return False
 
     def _refresh_status_filter_values(self) -> None:
-        discovered = {str(row.get("status", "")).strip().lower() for row in self.csv_rows if row.get("status", "")}
+        discovered = {
+            str(row.get("status", "")).strip().lower()
+            for row in self.csv_rows
+            if row.get("status", "")
+        }
         values = ["all", *BACKEND_STATUSES, *sorted(discovered.difference(BACKEND_STATUSES))]
         self.status_filter_combo.configure(values=values)
         if self.status_filter_var.get() not in values:
@@ -1527,7 +1752,8 @@ class App(tk.Tk):
             self._clear_selection()
 
         self.stats_var.set(
-            f"{len(filtered)} shown | {len(self.csv_rows)} total | {ready_count} ready | {same_name_count} same-name | {error_count} errors"
+            f"{len(filtered)} shown | {len(self.csv_rows)} total | {ready_count} ready | "
+            f"{same_name_count} same-name | {error_count} errors"
         )
 
     def _handle_table_select(self, index: int | None) -> None:
@@ -1567,7 +1793,11 @@ class App(tk.Tk):
         self.selected_vars["caption"].set(row.get("caption", ""))
         self.selected_vars["proposed_name"].set(row.get("proposed_name", ""))
         self.selected_vars["status"].set(row.get("status", ""))
-        dims = f"{row.get('width', '')} x {row.get('height', '')}" if row.get("width") and row.get("height") else ""
+        dims = (
+            f"{row.get('width', '')} x {row.get('height', '')}"
+            if row.get("width") and row.get("height")
+            else ""
+        )
         self.selected_vars["dimensions"].set(dims)
         self.selected_vars["size_bytes"].set(human_bytes(row.get("size_bytes", "")))
 
@@ -1591,7 +1821,9 @@ class App(tk.Tk):
     def commit_selected_proposed_name(self) -> None:
         if self.selected_index is None:
             return
-        self.csv_rows[self.selected_index]["proposed_name"] = self.selected_vars["proposed_name"].get().strip()
+        self.csv_rows[self.selected_index]["proposed_name"] = (
+            self.selected_vars["proposed_name"].get().strip()
+        )
         self.set_csv_dirty(True)
         self.apply_review_filters()
         self.select_row(self.selected_index, source="detail")
@@ -1611,7 +1843,9 @@ class App(tk.Tk):
         row = self.csv_rows[self.selected_index]
         caption = row.get("caption", "")
         ext = Path(row.get("source_path", "")).suffix
-        max_slug = safe_int(self.vars["max_slug_length"].get(), default=int(BACKEND_DEFAULT_MAX_SLUG), minimum=1)
+        max_slug = safe_int(
+            self.vars["max_slug_length"].get(), default=int(BACKEND_DEFAULT_MAX_SLUG), minimum=1
+        )
         slug = build_slug(caption, max_slug)
         if row.get("width") and row.get("height"):
             slug = f"{slug}__{row.get('width')}x{row.get('height')}"
@@ -1663,7 +1897,10 @@ class App(tk.Tk):
         if not path.is_file():
             return None
         try:
-            cache_key = (f"{path.resolve()}::{path.stat().st_mtime_ns}", max_size[0] * 10_000 + max_size[1])
+            cache_key = (
+                f"{path.resolve()}::{path.stat().st_mtime_ns}",
+                max_size[0] * 10_000 + max_size[1],
+            )
         except Exception:
             return None
 
@@ -1688,10 +1925,14 @@ class App(tk.Tk):
         return photo
 
     def get_thumbnail_photo(self, path: Path, max_size: tuple[int, int]):
-        return self._get_cached_photo(self._thumb_cache, cache_limit=THUMBNAIL_CACHE_LIMIT, path=path, max_size=max_size)
+        return self._get_cached_photo(
+            self._thumb_cache, cache_limit=THUMBNAIL_CACHE_LIMIT, path=path, max_size=max_size
+        )
 
     def get_preview_photo(self, path: Path):
-        return self._get_cached_photo(self._preview_cache, cache_limit=PREVIEW_CACHE_LIMIT, path=path, max_size=PREVIEW_SIZE)
+        return self._get_cached_photo(
+            self._preview_cache, cache_limit=PREVIEW_CACHE_LIMIT, path=path, max_size=PREVIEW_SIZE
+        )
 
     def open_csv_folder(self) -> None:
         target = Path(self.vars["csv_path"].get().strip())
@@ -1736,10 +1977,14 @@ class App(tk.Tk):
 
     def on_close(self) -> None:
         if self.dirty_csv:
-            if not messagebox.askyesno("Unsaved CSV edits", "You have unsaved CSV edits. Close anyway?"):
+            if not messagebox.askyesno(
+                "Unsaved CSV edits", "You have unsaved CSV edits. Close anyway?"
+            ):
                 return
         if self.proc is not None:
-            if not messagebox.askyesno("Process running", "A process is still running. Close anyway?"):
+            if not messagebox.askyesno(
+                "Process running", "A process is still running. Close anyway?"
+            ):
                 return
             try:
                 self.stop_process()
