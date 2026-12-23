@@ -17,6 +17,9 @@ jobs:
     name: ${{ matrix.os }}, Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      # Test with the Python that uv downloads, because that is the one users get.
+      UV_PYTHON_PREFERENCE: only-managed
     strategy:
       fail-fast: false
       matrix:

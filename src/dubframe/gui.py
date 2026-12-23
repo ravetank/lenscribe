@@ -35,8 +35,9 @@ APP_TITLE = "Dubframe"
 CONFIG_FILE = "gui_settings.json"
 OLD_CONFIG_FILE = "qwen_renamer_gui_config.json"
 
-# -P keeps Python from importing files that happen to sit in the current folder.
-COMMAND = [sys.executable, "-P", "-m", "dubframe"]
+# -P keeps Python from importing files that happen to sit in the current folder. UTF-8 lets the
+# log show file names in any language, on Windows too.
+COMMAND = [sys.executable, "-P", "-X", "utf8", "-m", "dubframe"]
 
 _DEFAULTS = parse_args([])
 BACKEND_DEFAULT_MODEL = _DEFAULTS.model
@@ -1400,9 +1401,9 @@ class App(tk.Tk):
                     args,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     bufsize=1,
-                    universal_newlines=True,
                     creationflags=creationflags,
                     **popen_kwargs,
                 )

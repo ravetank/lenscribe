@@ -23,3 +23,5 @@ All notable changes to this project will be documented in this file.
 
 - Undo, applying a CSV and `--help` no longer need PyTorch. Captioning without it says what is
   missing.
+- `--help` and other piped output no longer crash on Windows when a letter is missing from its old
+  code page. The window shows file names in any language.

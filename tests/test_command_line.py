@@ -1,5 +1,6 @@
 """The dubframe command, and the promises the window makes about it."""
 
+import os
 import re
 import subprocess
 import sys
@@ -29,6 +30,20 @@ def test_installed_command_reports_its_version(work):
     result = subprocess.run([command, "--version"], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == f"dubframe {dubframe.__version__}"
+
+
+def test_output_survives_an_old_windows_code_page(work):
+    """A piped command on Windows writes in a code page that lacks many letters."""
+    missing = "missing \u5199\u771f.csv"
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    for options, code in ((["--help"], 0), (["--apply-csv", missing], 2)):
+        command = [sys.executable, "-m", "dubframe", *options]
+        result = subprocess.run(
+            command, capture_output=True, encoding="cp1252", env=env, timeout=60
+        )
+        assert result.returncode == code
+        assert "Traceback" not in result.stderr
+    assert r"\u5199" in result.stderr
 
 
 def test_window_takes_no_other_options(capsys):

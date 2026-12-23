@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "Qwen/Qwen3-VL-8B-Instruct"
 
-AI_LIBRARIES = ("torch", "transformers", "qwen_vl_utils")
+AI_LIBRARIES = ("torch", "torchvision", "transformers", "qwen_vl_utils")
 
 
 def configure_logging(verbosity: int, log_file: Path | None = None) -> None:
@@ -259,7 +259,18 @@ def load_engine():
     return engine
 
 
+def keep_output_printable() -> None:
+    """Escape what the screen or pipe can't show, instead of crashing on it.
+
+    On Windows a piped stream uses an old code page, where many letters don't exist.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    keep_output_printable()
     args = parse_args(argv)
     if args.command == "gui":
         return open_window()

@@ -28,8 +28,9 @@ uv run --no-sync dubframe --version
 That is enough to open the window, apply a reviewed CSV and undo.
 
 Writing captions also needs the AI libraries, which are not installed for you, because the right
-PyTorch build depends on your graphics card. Get the PyTorch command for your card from
-[pytorch.org](https://pytorch.org/get-started/locally/), run it as `uv pip install ...`, then:
+PyTorch build depends on your graphics card. Get the command for your card from
+[pytorch.org](https://pytorch.org/get-started/locally/) and run it as `uv pip install ...`. Keep
+`torchvision` in it, because the captions need both. Then:
 
 ```bash
 uv pip install transformers accelerate bitsandbytes qwen-vl-utils
