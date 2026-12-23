@@ -12,6 +12,7 @@ import json
 import logging
 import sqlite3
 from pathlib import Path
+from threading import Lock
 
 from .folders import data_folder
 
@@ -57,11 +58,14 @@ class Captions:
     def __init__(self, path: Path, settings: dict[str, object]) -> None:
         self.path = path.absolute()
         self._warned = False
+        self._lock = Lock()  # several photos are captioned at once
         set_aside_if_unusable(self.path)
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             # Another run may be saving a caption, so wait for it.
-            self.db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+            self.db = sqlite3.connect(
+                self.path, timeout=30, isolation_level=None, check_same_thread=False
+            )
             try:
                 self._prepare()
                 self.settings = self._number_of(settings)
@@ -113,10 +117,11 @@ class Captions:
             return  # the model said nothing, so ask again next time
         self.known[photo] = caption
         try:
-            self.db.execute(
-                "INSERT OR REPLACE INTO captions (photo, settings, caption) VALUES (?, ?, ?)",
-                (photo, self.settings, caption),
-            )
+            with self._lock:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO captions (photo, settings, caption) VALUES (?, ?, ?)",
+                    (photo, self.settings, caption),
+                )
         except sqlite3.Error as exc:
             # The captions themselves are still good, so losing the shortcut is no reason to stop.
             if not self._warned:

@@ -23,21 +23,29 @@ uv sync
 uv run --no-sync dubframe --version
 ```
 
-That is enough to open the window, apply a reviewed CSV and undo.
+Dubframe itself holds no model. It asks a model server on your own computer, so it needs no PyTorch
+and no particular graphics card. Use a server you already run, or set one up:
 
-Writing captions also needs the AI libraries, which are not installed for you, because the right
-PyTorch build depends on your graphics card. Get the command for your card from
-[pytorch.org](https://pytorch.org/get-started/locally/) and run it as `uv pip install ...`. Keep
-`torchvision` in it, because the captions need both. Then:
+**llama.cpp.** Start it with a vision model and that model's `mmproj` file:
 
 ```bash
-uv pip install transformers accelerate bitsandbytes qwen-vl-utils
+llama-server -m model.gguf --mmproj mmproj.gguf -c 16384 -ngl 99
+```
+
+It listens on `http://127.0.0.1:8080`, where Dubframe looks by default.
+
+**TabbyAPI.** Set `vision: true` for the model in `config.yml`, and tell Dubframe the address:
+`--server http://127.0.0.1:5000`. TabbyAPI wants a key. Put it in the environment variable
+`DUBFRAME_API_KEY`, or in the window's Key box. Dubframe never shows it, saves it or logs it.
+
+Then check that it works:
+
+```bash
 uv run --no-sync dubframe --probe
 ```
 
-`--probe` shows whether PyTorch found the card. A later `uv sync` removes these libraries again;
-use `uv sync --inexact` to keep them. A lighter engine that needs none of this is planned for
-v0.1.0.
+This sends a small test picture, and tells you which model answered and whether it keeps to the
+answer format that Dubframe relies on. Every run makes the same check before the first photo.
 
 ## Use
 
@@ -56,6 +64,21 @@ dubframe --undo rename_log.json              # undo the latest run
 dubframe --input ./photos --copy --output-dir ./renamed   # copy instead of rename
 dubframe --help                              # everything else
 ```
+
+Several photos are captioned at the same time, as many as the server allows and at most four.
+Choose another number with `--parallel`. If the server stops, finished captions are kept, and the
+next run does only the rest.
+
+Dubframe can start the server for you and stop it at the end:
+
+```bash
+dubframe --input ./photos --start-server "llama-server -m model.gguf --mmproj mmproj.gguf -c 16384"
+```
+
+### Your photos stay on your computer
+
+Photos only go to a server on this computer (`127.0.0.1`, `::1` or `localhost`), straight to it
+and never through a proxy. Any other address is refused, unless you add `--allow-remote-server`.
 
 A photo that already has the right name is left alone, so you can run Dubframe on a folder again
 after adding photos to it.
@@ -86,7 +109,8 @@ A new preview never replaces a CSV you edited. The one that was there is kept be
 
 Every finished caption is saved at once, so a stopped run carries on where it was. A photo keeps
 its caption when you rename or move it, even to another folder. It gets a new one when the picture
-itself changes, or when you change the model, the prompt or the image size. Identical photos are
+itself changes, or when you change the model, the prompt or the image size. The server says which
+model it is using, so switching models there counts too. Identical photos are
 captioned once.
 
 The captions are in `%LOCALAPPDATA%\Dubframe\captions.db` on Windows and
@@ -122,6 +146,12 @@ The CSV keeps its name and columns. Captions in an old `.caption_checkpoint.json
 not used, because they went by file name and could end up on the wrong photo. The window reads your
 old settings the first time you start it from the folder that holds
 `qwen_renamer_gui_config.json`.
+
+Captions used to come from a model loaded by the script itself. That still works with
+`--engine transformers`, until the two have been compared on real photos. It needs PyTorch for your
+card from [pytorch.org](https://pytorch.org/get-started/locally/), with `torchvision`, and then
+`uv pip install transformers accelerate bitsandbytes qwen-vl-utils`. `--quant` and `--gpu` only go
+with this engine, because a model server has its own settings for them.
 
 ## Working on it
 

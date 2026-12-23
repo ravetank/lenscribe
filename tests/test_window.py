@@ -51,6 +51,7 @@ def window(shared_window, work, monkeypatch):
     for name, value in fresh.items():
         window.vars[name].set(value)
     window.set_csv_dirty(False)
+    window.server_key.set("")
     return window
 
 
@@ -85,6 +86,9 @@ def test_every_button_runs_a_command_dubframe_accepts(window, photos, monkeypatc
     assert all(command[:start] == gui.COMMAND for command in commands)
     probe, dry_run, undo, apply_now, apply_csv, copy = (parse_args(c[start:]) for c in commands)
     assert probe.probe
+    assert probe.engine == dry_run.engine == "server"
+    assert probe.server == dry_run.server == "http://127.0.0.1:8080"
+    assert dry_run.model is None and not dry_run.allow_remote_server
     assert dry_run.checkpoint.name == "captions.db", "one file for every folder"
     assert dry_run.input == photos and not (dry_run.apply or dry_run.copy)
     assert undo.undo == photos / "rename_log.json"
@@ -186,6 +190,59 @@ def test_a_csv_with_no_usable_row_starts_nothing(window, photos, monkeypatch):
     assert all("No photo was changed" in error for error in errors)
 
 
+def test_engine_options_reach_the_command(window):
+    window.vars["server"].set("http://10.0.0.5:5000")
+    window.vars["allow_remote_server"].set(True)
+    window.vars["start_server"].set('llama-server -m "a model.gguf"')
+    window.vars["model"].set("some-model")
+    args = parse_args(window.build_common_args()[len(gui.COMMAND) :])
+    assert args.server == "http://10.0.0.5:5000" and args.allow_remote_server
+    assert args.start_server == 'llama-server -m "a model.gguf"'
+    assert args.model == "some-model" and args.quant is None
+
+    window.vars["engine"].set("transformers")
+    args = parse_args(window.build_common_args()[len(gui.COMMAND) :])
+    assert (args.engine, args.quant, args.gpu, args.server) == ("transformers", "4bit", 0, None)
+
+
+def test_dry_run_with_a_server_that_wants_a_key(window, photos, server):
+    server.kind, server.key = "tabbyapi", "a-secret-key"
+    make_image(photos / "a.png")
+    window.vars["input_dir"].set(str(photos))
+    window.vars["server"].set(server.url)
+    window.server_key.set("a-secret-key")
+
+    window.run_dry_run()
+    output = finish(window)
+
+    assert "Ready: 1" in output
+    assert window.csv_rows[0]["proposed_name"] == "plain-red-square__64x48.png"
+    assert "a-secret-key" not in output
+    assert "a-secret-key" not in window.config_path().read_text(encoding="utf-8")
+
+
+def test_stop_ends_a_slow_run_and_keeps_what_is_done(window, photos, server):
+    server.seconds = 0.3
+    for index in range(40):
+        make_image(photos / f"{index:02}.png", size=(64 + index, 48))
+    window.vars["input_dir"].set(str(photos))
+    window.vars["server"].set(server.url)
+    window.run_dry_run()
+    deadline = time.monotonic() + 30
+    while len(server.requests) < 10:
+        assert time.monotonic() < deadline
+        window.update()
+        time.sleep(0.02)
+
+    window.stop_process()
+    output = finish(window, timeout=20)
+
+    assert "force kill" not in output
+    assert "finished captions are kept for the next run" in output
+    assert "code 130" in output
+    assert 1 <= len(read_rows(photos / "proposals.csv")) < 40
+
+
 def test_settings_survive_closing_the_window(window, monkeypatch):
     monkeypatch.setattr(window, "destroy", lambda: None)
     window.vars["prompt"].set("name the flower")
@@ -201,6 +258,8 @@ def test_settings_of_the_old_scripts_are_picked_up_once(window, work):
     settings = {
         "prompt": "old",
         "script_path": "gone.py",
+        "model": "Qwen/Qwen3-VL-8B-Instruct",
+        "max_new_tokens": "32",
         "checkpoint": str(work / ".caption_checkpoint.json"),
     }
     old.write_text(json.dumps(settings), encoding="utf-8")
@@ -208,6 +267,8 @@ def test_settings_of_the_old_scripts_are_picked_up_once(window, work):
     window.load_config()
     assert window.vars["prompt"].get() == "old"
     assert window.vars["checkpoint"].get() == str(captions.default_path())
+    assert window.vars["model"].get() == "", "a server doesn't know that name"
+    assert window.vars["max_new_tokens"].get() == "128"
 
     window.vars["prompt"].set("new")
     window.save_config()

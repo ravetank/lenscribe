@@ -150,11 +150,20 @@ def test_undo_needs_no_ai_libraries(run, photos, work, three):
     assert snapshot(photos) == three
 
 
-def test_captioning_without_the_ai_libraries_says_what_is_missing(photos, work, three):
-    result = python("-c", NO_AI, "--input", photos, "--apply", cwd=work)
+def test_captions_from_a_server_need_no_ai_libraries(photos, work, three, server):
+    options = ("--input", photos, "--apply", "--server", server.url)
+    result = python("-c", NO_AI, *options, cwd=work)
+
+    assert result.returncode == 0, result.stderr
+    assert "Renamed: 3" in result.stdout
+
+
+def test_the_old_engine_without_the_ai_libraries_says_what_is_missing(photos, work, three):
+    options = ("--input", photos, "--apply", "--engine", "transformers")
+    result = python("-c", NO_AI, *options, cwd=work)
 
     assert result.returncode == 2
-    assert "Captioning needs torch, which is not installed" in result.stderr
+    assert "--engine transformers needs torch, which is not installed" in result.stderr
     assert "Traceback" not in result.stderr
     assert snapshot(photos) == three
 
@@ -234,9 +243,9 @@ def test_next_run_settles_a_crashed_one(run, photos, work, three):
 
 
 @pytest.mark.parametrize("count", [1, 2, 3])
-def test_crash_halfway_through_a_copy(run, photos, work, three, count):
+def test_crash_halfway_through_a_copy(run, photos, work, three, count, server):
     out = work / "out"
-    options = ("--input", photos, "--copy", "--output-dir", out)
+    options = ("--input", photos, "--copy", "--output-dir", out, "--server", server.url)
     crash("during", count, *options, cwd=work)
     finished = {name for name in snapshot(out) if name.endswith(".png")}
     assert len(finished) == count - 1

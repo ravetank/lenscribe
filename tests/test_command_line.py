@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 import torch
-from helpers import known_fault
 
 import dubframe
 from dubframe.cli import parse_args
@@ -53,14 +52,33 @@ def test_window_takes_no_other_options(capsys):
     assert "gui takes no other options" in capsys.readouterr().err
 
 
-def test_probe_without_a_graphics_card(run, capsys):
-    assert run("--probe") == 0
+def test_probe_of_the_old_engine_without_a_graphics_card(run, capsys):
+    assert run("--probe", "--engine", "transformers") == 0
     assert "CUDA available: False" in capsys.readouterr().out
 
 
-@known_fault(9, "probe crashes when there is a graphics card", raises=AttributeError)
-def test_probe_with_a_graphics_card(run, capsys, monkeypatch):
+def test_probe_of_the_old_engine_with_a_graphics_card(run, capsys, monkeypatch):
     monkeypatch.setattr(torch.cuda, "available", True)
 
-    assert run("--probe") == 0
+    assert run("--probe", "--engine", "transformers") == 0
     assert "24.0 GB" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--quant", "4bit"],
+        ["--gpu", "0"],
+        ["--engine", "transformers", "--server", "http://127.0.0.1:1"],
+        ["--engine", "transformers", "--parallel", "2"],
+        ["--engine", "transformers", "--allow-remote-server"],
+        ["--parallel", "0"],
+        ["--max-new-tokens", "0"],
+    ],
+    ids=" ".join,
+)
+def test_options_that_would_do_nothing_are_refused(options, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        parse_args(options)
+    assert stopped.value.code == 2
+    assert "Traceback" not in capsys.readouterr().err

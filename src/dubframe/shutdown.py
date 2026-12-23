@@ -16,4 +16,4 @@ def handle_signal(signum, frame):
         # Second Ctrl+C: hard exit
         sys.exit(130)
     requested = True
-    log.warning("Shutdown requested — finishing current image, then saving progress...")
+    log.warning("Stopping. Finished captions are kept.")

@@ -16,18 +16,24 @@ import logging
 import signal
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 from . import __version__, captions, shutdown
-from .captions import CaptionsError
+from .captions import Captions, CaptionsError
 from .changes import execute_renames, undo_run
 from .checks import check_csv
+from .engine import PROMPT, EngineError
 from .journal import JournalError
+from .names import NameBook
+from .pipeline import find_photos, propose_names
 from .proposals import CsvError, write_csv
+from .server_engine import DEFAULT_SERVER, KEY_VARIABLE, ServerEngine
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "Qwen/Qwen3-VL-8B-Instruct"
+DEFAULT_QUANT = "4bit"
+DEFAULT_GPU = 0
 
 # The exit code a shell expects after Ctrl+C.
 STOPPED = 130
@@ -51,7 +57,7 @@ def configure_logging(verbosity: int, log_file: Path | None = None) -> None:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="dubframe",
-        description="Rename images by visual content with Qwen3-VL.",
+        description="Rename photos by what is in them, using a vision model on your computer.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Typical workflow:\n"
@@ -89,25 +95,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Process only the first N images (0 = unlimited).",
     )
 
-    g_model = p.add_argument_group("model")
+    g_model = p.add_argument_group("captions")
+    g_model.add_argument(
+        "--engine",
+        choices=["server", "transformers"],
+        default="server",
+        help="Where captions come from: a model server such as TabbyAPI or llama.cpp (default), or "
+        "a model loaded here with PyTorch.",
+    )
     g_model.add_argument(
         "--model",
-        default=DEFAULT_MODEL,
+        default=None,
         metavar="ID",
-        help=f"Hugging Face model ID (default: {DEFAULT_MODEL}).",
+        help="Model to use (default: the one the server has loaded, or Qwen3-VL-8B-Instruct with "
+        "--engine transformers).",
     )
     g_model.add_argument(
         "--max-new-tokens",
         type=int,
-        default=32,
+        default=128,
         metavar="N",
-        help="Max generated tokens (default: 32).",
-    )
-    g_model.add_argument(
-        "--quant",
-        choices=["none", "8bit", "4bit"],
-        default="4bit",
-        help="bitsandbytes quantization (default: 4bit).",
+        help="Longest answer the model may give, in tokens (default: 128).",
     )
     g_model.add_argument(
         "--prompt",
@@ -121,24 +129,58 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         default=3211264,
         metavar="N",
-        help="Max image pixels for vision encoder (default: 3211264 ≈ 1792×1792). "
-        "4096 patches × 28×28. Comfortable with 4bit quant on 24GB VRAM.",
-    )
-    g_model.add_argument(
-        "--gpu",
-        type=int,
-        default=0,
-        metavar="ID",
-        help="CUDA device index to pin model to (default: 0). "
-        "Prevents device_map='auto' from splitting across multiple GPUs.",
+        help="Largest image size the model gets, in pixels (default: 3211264 ≈ 1792×1792). "
+        "Larger photos are shrunk for the model only.",
     )
     g_model.add_argument(
         "--prefetch",
         type=int,
         default=4,
         metavar="N",
-        help="CPU preprocess queue depth (default: 4). "
-        "Higher values can better overlap CPU decode with GPU inference.",
+        help="Photos to read ahead while the model is busy (default: 4).",
+    )
+
+    g_server = p.add_argument_group("with --engine server")
+    g_server.add_argument(
+        "--server",
+        default=None,
+        metavar="URL",
+        help=f"Address of the model server (default: {DEFAULT_SERVER}, where llama.cpp listens. "
+        f"TabbyAPI uses port 5000). A key goes in the environment variable {KEY_VARIABLE}.",
+    )
+    g_server.add_argument(
+        "--start-server",
+        default=None,
+        metavar="COMMAND",
+        help="Command that starts the server. It is used when no server answers, and the server is "
+        "stopped at the end.",
+    )
+    g_server.add_argument(
+        "--parallel",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Photos to caption at the same time (default: what the server allows, up to 4).",
+    )
+    g_server.add_argument(
+        "--allow-remote-server",
+        action="store_true",
+        help="Allow a server that isn't on this computer. Your photos are sent to it.",
+    )
+
+    g_torch = p.add_argument_group("with --engine transformers")
+    g_torch.add_argument(
+        "--quant",
+        choices=["none", "8bit", "4bit"],
+        default=None,
+        help=f"bitsandbytes quantization (default: {DEFAULT_QUANT}).",
+    )
+    g_torch.add_argument(
+        "--gpu",
+        type=int,
+        default=None,
+        metavar="ID",
+        help=f"Graphics card to use (default: {DEFAULT_GPU}).",
     )
 
     g_output = p.add_argument_group("output")
@@ -187,7 +229,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="LOG",
         help="Undo the latest run in a rename log.",
     )
-    gx.add_argument("--probe", action="store_true", help="Print environment info and exit.")
+    gx.add_argument("--probe", action="store_true", help="Check the engine and exit.")
 
     g_csv = p.add_argument_group("applying a CSV")
     g_csv.add_argument(
@@ -252,6 +294,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if args.command == "gui" and len(argv) > 1:
         p.error("gui takes no other options; set them in the window")
 
+    for option, needed in (
+        ("server", "server"),
+        ("start_server", "server"),
+        ("parallel", "server"),
+        ("allow_remote_server", "server"),
+        ("quant", "transformers"),
+        ("gpu", "transformers"),
+    ):
+        value = getattr(args, option)
+        if value is not None and value is not False and args.engine != needed:
+            p.error(f"--{option.replace('_', '-')} only goes with --engine {needed}")
+
+    for option, least in (
+        ("parallel", 1),
+        ("prefetch", 1),
+        ("max_new_tokens", 1),
+        ("max_pixels", 1),
+    ):
+        value = getattr(args, option)
+        if value is not None and value < least:
+            p.error(f"--{option.replace('_', '-')} must be at least {least}")
+
     if args.skip_bad_rows and not args.apply_csv:
         p.error("--skip-bad-rows needs --apply-csv")
 
@@ -265,11 +329,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def settings_of(args: argparse.Namespace) -> dict:
-    """The options of this run, for its record."""
+    """The options of this run, for its record.
+
+    The command that starts a server is left out, because it can hold a key.
+    """
     return {
         name: str(value) if isinstance(value, Path) else value
         for name, value in vars(args).items()
-        if value is not None and name != "command"
+        if value is not None and name not in ("command", "start_server")
     }
 
 
@@ -313,20 +380,54 @@ def open_window() -> int:
     return 0
 
 
-def load_engine():
-    """Import the engine only when a caption is needed, so apply and undo work without it."""
+def load_transformers():
+    """Import the PyTorch engine only when it is asked for, so nothing else needs it."""
     try:
-        from . import engine
+        from . import transformers_engine
     except ModuleNotFoundError as exc:
         if exc.name not in AI_LIBRARIES:
             raise
-        log.error(
-            "Captioning needs %s, which is not installed. The README's Install section "
-            "lists the AI libraries. Applying a CSV and undo work without them.",
-            exc.name,
+        raise EngineError(
+            f"--engine transformers needs {exc.name}, which is not installed. The README lists "
+            "the AI libraries. The default engine, a model server, needs none of them"
+        ) from exc
+    return transformers_engine
+
+
+def open_engine(args: argparse.Namespace):
+    shared = {
+        "prompt": args.prompt or PROMPT,
+        "max_pixels": args.max_pixels,
+        "max_new_tokens": args.max_new_tokens,
+    }
+    if args.engine == "transformers":
+        library = load_transformers()
+        return library.TransformersEngine(
+            model=args.model or library.DEFAULT_MODEL,
+            quant=args.quant or DEFAULT_QUANT,
+            gpu=DEFAULT_GPU if args.gpu is None else args.gpu,
+            **shared,
         )
-        return None
-    return engine
+    return ServerEngine(
+        args.server or DEFAULT_SERVER,
+        model=args.model,
+        at_once=args.parallel,
+        allow_remote=args.allow_remote_server,
+        start_command=args.start_server,
+        **shared,
+    )
+
+
+def probe(args: argparse.Namespace) -> int:
+    """Check that captions will work, and say what was found."""
+    if args.engine == "transformers":
+        report = load_transformers().environment_report()
+    else:
+        with closing(open_engine(args)) as engine:
+            report = engine.report()
+    for name, value in report:
+        print(f"{name + ':':<16}{value}")
+    return 0
 
 
 def keep_output_printable() -> None:
@@ -342,6 +443,12 @@ def keep_output_printable() -> None:
 def main(argv: list[str] | None = None) -> int:
     try:
         return run(argv)
+    except EngineError as exc:
+        if shutdown.requested:
+            print("Stopped. No photo was changed.")
+            return STOPPED
+        log.error("%s. No photo was changed, and finished captions are kept.", exc)
+        return 2
     except (JournalError, CsvError, CaptionsError) as exc:
         log.error("%s. No photo was changed.", exc)
         return 2
@@ -364,13 +471,13 @@ def run(argv: list[str] | None = None) -> int:
 
     # Install signal handlers for graceful shutdown
     signal.signal(signal.SIGINT, shutdown.handle_signal)
-    if hasattr(signal, "SIGTERM"):
-        signal.signal(signal.SIGTERM, shutdown.handle_signal)
+    signal.signal(signal.SIGTERM, shutdown.handle_signal)
+    if hasattr(signal, "SIGBREAK"):  # what the window's Stop button sends on Windows
+        signal.signal(signal.SIGBREAK, shutdown.handle_signal)
 
     # ── Probe mode ───────────────────────────────────────────────────────
     if args.probe:
-        engine = load_engine()
-        return engine.probe_environment() if engine else 2
+        return probe(args)
 
     # ── Undo mode ────────────────────────────────────────────────────────
     if args.undo:
@@ -395,19 +502,25 @@ def run(argv: list[str] | None = None) -> int:
         for folder in {Path.cwd(), args.input.absolute()}:
             captions.set_aside_if_unusable(folder / captions.OLD_FILE)
 
-    engine = load_engine()
-    if engine is None:
-        return 2
-    from .pipeline import collect_proposals
-
-    model, processor, device = engine.load_model_and_processor(
-        args.model, args.quant, args.max_pixels, args.gpu
-    )
-    proposals = collect_proposals(args, model, processor, device)
-
-    if not proposals:
+    paths = find_photos(args.input, args.recursive, args.limit)
+    if not paths:
         print("No images to process.")
         return 0
+
+    with (
+        closing(open_engine(args)) as engine,
+        Captions(args.checkpoint, engine.settings) as finished,
+    ):
+        proposals = propose_names(
+            paths,
+            engine,
+            finished,
+            NameBook(args.input, for_copies=args.copy),
+            look_ahead=args.prefetch,
+            include_filesize=args.include_filesize,
+            max_slug_length=args.max_slug_length,
+            show_progress=args.verbose < 2,
+        )
 
     try:
         kept = write_csv(args.csv, proposals)

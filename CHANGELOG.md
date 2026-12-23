@@ -22,6 +22,11 @@ All notable changes to this project will be documented in this file.
 - One bad row in an edited CSV stops the run before any photo changes, and every problem is listed
   with its row. Such rows used to be skipped without a word, applied as they were, or stop the run
   partway.
+- Captions come from a model server on this computer, such as TabbyAPI or llama.cpp, instead of a
+  model loaded with PyTorch. `--server` gives its address. The old way is still there as
+  `--engine transformers`, and `--quant` and `--gpu` only go with it.
+- `--model` is the model the server has loaded, unless you name one.
+- `--max-new-tokens` is 128 by default instead of 32.
 - Finished captions belong to the contents of a photo and the settings that made them, and are kept
   in one file for every folder. Captions from earlier versions are set aside.
 - The CSV needs a `status` column to be applied. A misspelled heading used to make every row ready.
@@ -32,6 +37,10 @@ All notable changes to this project will be documented in this file.
 
 - `dubframe --version`.
 - `--undo-run N` undoes a chosen run.
+- Several photos are captioned at the same time. `--parallel` says how many.
+- `--start-server` starts a model server for the run and stops it afterwards.
+- A server on another computer is refused unless `--allow-remote-server` is given.
+- `--probe` checks the server, its model and its answers with a small test picture.
 - `--skip-bad-rows` applies the rows of a CSV that can be done and lists the others. The window
   offers the same.
 - Names can be passed from photo to photo in one CSV, in any row order.
@@ -42,6 +51,8 @@ All notable changes to this project will be documented in this file.
 - A new photo under an old file name no longer gets the old photo's caption. A new model, prompt or
   image size now gives new captions, and a renamed or moved photo keeps the one it has.
 - A crash no longer loses the last few captions.
+- `--probe` no longer crashes when there is a graphics card.
+- The window's Stop button ends a run cleanly on Windows, and keeps what is done.
 - A photo that already has the right name keeps it. It used to get `__2` added, and lose it again
   on the next run.
 - A second preview no longer overwrites an edited CSV. The earlier one is kept beside it.

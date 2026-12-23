@@ -7,7 +7,10 @@ Dubframe is one package, `src/dubframe`, with one command, `dubframe`.
 | `cli.py` | Reads the options and runs the chosen action |
 | `gui.py` | The window. Every button starts the `dubframe` command as a separate process |
 | `pipeline.py` | Finds the photos, captions each one and proposes a name |
-| `engine.py` | Loads the vision model. The only file that imports the AI libraries |
+| `engine.py` | What every engine has in common: the prompt, and what an engine must offer |
+| `server_engine.py` | Gets captions from a model server on this computer. The default |
+| `server_process.py` | Starts a model server for one run, and stops it |
+| `transformers_engine.py` | The first engine, with PyTorch. The only file that imports the AI libraries |
 | `names.py` | Turns a caption into a safe, unique file name |
 | `proposals.py` | The proposed names, and the CSV they are reviewed in |
 | `checks.py` | Checks an edited CSV from start to end, and puts its renames in an order that works |
@@ -18,7 +21,31 @@ Dubframe is one package, `src/dubframe`, with one command, `dubframe`.
 | `shutdown.py` | Lets Ctrl+C stop a run after the photo it is on |
 
 A run goes scan, caption, propose, write the CSV, and stops there. Applying the CSV and undoing
-are separate runs, and neither loads the model.
+are separate runs, and neither needs a model.
+
+## How a model server is used
+
+TabbyAPI and llama.cpp both answer `/v1/chat/completions` in the OpenAI format, so one request
+fits both. What to know before changing it:
+
+- The JSON rule must be in the full form: `response_format`, then `json_schema` with `name` and
+  `schema`. llama.cpp also documents shorter forms, and a server that doesn't know a form ignores
+  it without an error. So every run first asks about a small green picture, with a rule that no
+  ordinary answer fits.
+- Thinking is switched off, because a model that thinks first can escape the rule.
+- `/props` says which model is loaded, whether it has vision and how many requests fit at once. It
+  is asked again after the test picture, because naming a model can make TabbyAPI load it.
+- `model` is only sent when the user names one, for the same reason.
+- Connections use `http.client`, which knows no proxies and follows no redirects, so a photo can
+  only go to the address that was checked. `localhost` is never looked up.
+- A broken connection is tried again three times and then stops the run. An error about one photo
+  becomes an error row, and five of those in a row stop the run.
+
+`pipeline.py` prepares photos in one set of threads and asks in another, and gives the results in
+the order of the photos. Each caption is saved as soon as it arrives.
+
+`tests/stand_in_server.py` was written from the source code of both servers. It can't show how
+good or fast a real model is.
 
 ## When a caption is reused
 

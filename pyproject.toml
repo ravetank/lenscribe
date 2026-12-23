@@ -28,8 +28,8 @@ classifiers = [
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14"
 ]
-# The AI libraries are not listed here. The right PyTorch build depends on the graphics card, and
-# the plain Windows one runs on the CPU only. See Install in the README.
+# The AI libraries are not listed here, because only --engine transformers needs them. The README
+# says how to install them.
 dependencies = [
   "pillow>=10",
   "python-slugify>=8",

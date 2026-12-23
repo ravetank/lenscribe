@@ -20,10 +20,11 @@ from . import journal
 from .captions import OLD_FILE as OLD_CAPTIONS_FILE
 from .captions import default_path as default_captions_path
 from .checks import CheckedCsv, check_csv
-from .cli import parse_args
+from .cli import DEFAULT_GPU, DEFAULT_QUANT, parse_args
 from .folders import settings_folder
 from .proposals import CSV_ENCODING, CsvError
 from .proposals import CSV_FIELDS as BACKEND_CSV_COLUMNS
+from .server_engine import DEFAULT_SERVER, KEY_VARIABLE
 
 try:
     from PIL import Image, ImageOps, ImageTk
@@ -49,11 +50,10 @@ COMMAND = [sys.executable, "-P", "-X", "utf8", "-m", "dubframe"]
 MOST_PROBLEMS_SHOWN = 10
 
 _DEFAULTS = parse_args([])
-BACKEND_DEFAULT_MODEL = _DEFAULTS.model
-BACKEND_DEFAULT_QUANT = _DEFAULTS.quant
+BACKEND_DEFAULT_QUANT = DEFAULT_QUANT
 BACKEND_DEFAULT_MAX_TOKENS = str(_DEFAULTS.max_new_tokens)
 BACKEND_DEFAULT_MAX_PIXELS = str(_DEFAULTS.max_pixels)
-BACKEND_DEFAULT_GPU = str(_DEFAULTS.gpu)
+BACKEND_DEFAULT_GPU = str(DEFAULT_GPU)
 BACKEND_DEFAULT_PREFETCH = str(_DEFAULTS.prefetch)
 BACKEND_DEFAULT_LIMIT = str(_DEFAULTS.limit)
 BACKEND_DEFAULT_MAX_SLUG = str(_DEFAULTS.max_slug_length)
@@ -175,7 +175,7 @@ class LogConsole(ttk.Frame):
     def __init__(self, master: tk.Misc, palette: dict[str, str]):
         super().__init__(master)
         self.palette = palette
-        self.text = tk.Text(self, wrap="word", height=16, relief="flat", borderwidth=0)
+        self.text = tk.Text(self, wrap="word", height=12, relief="flat", borderwidth=0)
         self.scroll = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
         self.text.configure(yscrollcommand=self.scroll.set)
         self.text.grid(row=0, column=0, sticky="nsew")
@@ -630,7 +630,11 @@ class App(tk.Tk):
             "checkpoint": tk.StringVar(value=str(default_captions_path())),
             "output_dir": tk.StringVar(value=str(cwd / "renamed_output")),
             "log_file": tk.StringVar(value=""),
-            "model": tk.StringVar(value=BACKEND_DEFAULT_MODEL),
+            "engine": tk.StringVar(value=_DEFAULTS.engine),
+            "server": tk.StringVar(value=DEFAULT_SERVER),
+            "start_server": tk.StringVar(value=""),
+            "allow_remote_server": tk.BooleanVar(value=False),
+            "model": tk.StringVar(value=""),
             "quant": tk.StringVar(value=BACKEND_DEFAULT_QUANT),
             "prompt": tk.StringVar(value=""),
             "max_new_tokens": tk.StringVar(value=BACKEND_DEFAULT_MAX_TOKENS),
@@ -647,6 +651,8 @@ class App(tk.Tk):
             "auto_open_review": tk.BooleanVar(value=True),
             "follow_input_paths": tk.BooleanVar(value=True),
         }
+        # Kept apart from the settings, because those are saved to a file.
+        self.server_key = tk.StringVar(value="")
 
     def _bind_variable_traces(self) -> None:
         self.vars["theme"].trace_add(
@@ -931,10 +937,40 @@ class App(tk.Tk):
         )
         row += 1
 
-        self._entry_row(parent, row, "Model", "model")
+        ttk.Label(parent, text="Captions from").grid(
+            row=row, column=0, sticky="w", pady=4, padx=(0, 12)
+        )
+        engine_frame = ttk.Frame(parent)
+        engine_frame.grid(row=row, column=1, columnspan=2, sticky="ew", pady=4)
+        engine_frame.grid_columnconfigure(1, weight=1)
+        ttk.Radiobutton(
+            engine_frame, text="Model server at", value="server", variable=self.vars["engine"]
+        ).grid(row=0, column=0, padx=(0, 6))
+        ttk.Entry(engine_frame, textvariable=self.vars["server"]).grid(row=0, column=1, sticky="ew")
+        ttk.Label(engine_frame, text="Key (not saved)").grid(row=0, column=2, padx=(12, 6))
+        ttk.Entry(engine_frame, width=16, show="\u2022", textvariable=self.server_key).grid(
+            row=0, column=3
+        )
+        ttk.Checkbutton(
+            engine_frame,
+            text="Allow a server on another computer",
+            variable=self.vars["allow_remote_server"],
+        ).grid(row=0, column=4, padx=12)
+        ttk.Radiobutton(
+            engine_frame,
+            text="PyTorch, inside Dubframe",
+            value="transformers",
+            variable=self.vars["engine"],
+        ).grid(row=0, column=5)
         row += 1
 
-        ttk.Label(parent, text="Quantization").grid(
+        self._entry_row(parent, row, "Command to start the server", "start_server")
+        row += 1
+
+        self._entry_row(parent, row, "Model (blank: the default)", "model")
+        row += 1
+
+        ttk.Label(parent, text="Quantization (PyTorch)").grid(
             row=row, column=0, sticky="w", pady=4, padx=(0, 12)
         )
         quant_frame = ttk.Frame(parent)
@@ -949,7 +985,7 @@ class App(tk.Tk):
         numeric.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(4, 0))
         for i in range(12):
             numeric.grid_columnconfigure(i, weight=1)
-        self._mini_entry(numeric, 0, "GPU", "gpu")
+        self._mini_entry(numeric, 0, "GPU (PyTorch)", "gpu")
         self._mini_entry(numeric, 2, "Max tokens", "max_new_tokens")
         self._mini_entry(numeric, 4, "Max pixels", "max_pixels")
         self._mini_entry(numeric, 6, "Prefetch", "prefetch")
@@ -1155,12 +1191,13 @@ class App(tk.Tk):
             "4. Apply Existing CSV or Run and Apply.\n\n"
             "Path behavior\n\n"
             "• Preview CSV now follows the input folder root by default.\n"
-            "• Checkpoint, undo log, and output folder can follow the input folder too.\n"
+            "• The undo log and output folder can follow the input folder too.\n"
             "• The undo log keeps every run. Undo reverses the latest one, and pressing it "
             "again reverses the one before.\n\n"
             "Practical notes\n\n"
-            "• Max tokens default is 32 to match the backend.\n"
-            "• Prefetch overlaps CPU decode with GPU work in the backend.\n"
+            "• A model server, such as TabbyAPI or llama.cpp, needs a vision model.\n"
+            "• Probe checks that the server answers and can see pictures.\n"
+            "• Prefetch reads photos ahead while the model is busy.\n"
             "• If VRAM gets tight, reduce max pixels before anything else.\n"
             "• Slugify selected caption uses python-slugify when available "
             "so manual edits stay close to backend naming.\n",
@@ -1310,13 +1347,8 @@ class App(tk.Tk):
         add_path("--checkpoint", "checkpoint")
         add_path("--log-file", "log_file")
 
-        model = self.vars["model"].get().strip()
-        quant = self.vars["quant"].get().strip()
+        args += self.engine_args()
         prompt = self.vars["prompt"].get().strip()
-        if model:
-            args += ["--model", model]
-        if quant:
-            args += ["--quant", quant]
         if prompt:
             args += ["--prompt", prompt]
 
@@ -1328,7 +1360,6 @@ class App(tk.Tk):
             "--max-pixels",
             self.vars["max_pixels"].get().strip() or BACKEND_DEFAULT_MAX_PIXELS,
         ]
-        args += ["--gpu", self.vars["gpu"].get().strip() or BACKEND_DEFAULT_GPU]
         args += ["--prefetch", self.vars["prefetch"].get().strip() or BACKEND_DEFAULT_PREFETCH]
         args += ["--limit", self.vars["limit"].get().strip() or BACKEND_DEFAULT_LIMIT]
         args += [
@@ -1344,6 +1375,28 @@ class App(tk.Tk):
         verbosity = safe_int(self.vars["verbosity"].get(), default=0, minimum=0)
         args.extend(["-v"] * min(verbosity, 2))
         return args
+
+    def engine_args(self) -> list[str]:
+        """The engine's own options. Only those that belong to the chosen one are accepted."""
+        value = {name: str(var.get()).strip() for name, var in self.vars.items()}
+        args = ["--engine", value["engine"]]
+        if value["model"]:
+            args += ["--model", value["model"]]
+        if value["engine"] == "transformers":
+            args += ["--quant", value["quant"] or BACKEND_DEFAULT_QUANT]
+            args += ["--gpu", value["gpu"] or BACKEND_DEFAULT_GPU]
+            return args
+        args += ["--server", value["server"] or DEFAULT_SERVER]
+        if value["start_server"]:
+            args += ["--start-server", value["start_server"]]
+        if self.vars["allow_remote_server"].get():
+            args.append("--allow-remote-server")
+        return args
+
+    def command_environment(self) -> dict[str, str]:
+        """The key goes this way, so it never shows in a command line, a log or a record."""
+        key = self.server_key.get().strip()
+        return {**os.environ, KEY_VARIABLE: key} if key else dict(os.environ)
 
     def prepare_rename_log_for_write(self) -> Path:
         configured = self.vars["rename_log"].get().strip()
@@ -1368,6 +1421,8 @@ class App(tk.Tk):
         self.console.write_events([("system", f"$ {pretty}\n\n")])
         self.set_busy(True, status)
 
+        environment = self.command_environment()
+
         def worker() -> None:
             try:
                 creationflags = 0
@@ -1387,6 +1442,7 @@ class App(tk.Tk):
                     errors="replace",
                     bufsize=1,
                     creationflags=creationflags,
+                    env=environment,
                     **popen_kwargs,
                 )
 
@@ -1454,7 +1510,7 @@ class App(tk.Tk):
     def run_probe(self) -> None:
         if not self.validate_paths(require_input=False):
             return
-        args = [*COMMAND, "--probe"]
+        args = [*COMMAND, "--probe", *self.engine_args()]
         self.launch_command(args, "Running probe")
 
     def run_dry_run(self) -> None:
@@ -1602,7 +1658,8 @@ class App(tk.Tk):
                 self.proc.terminate()
             except Exception:
                 pass
-        self.after(1500, self._force_kill_if_running)
+        # Long enough for a server that Dubframe started to be stopped too.
+        self.after(5000, self._force_kill_if_running)
 
     def _force_kill_if_running(self) -> None:
         if self.proc is not None and self.proc.poll() is None:
@@ -1956,6 +2013,10 @@ class App(tk.Tk):
             for name, value in data.items():
                 if name in self.vars:
                     self.vars[name].set(value)
+            if "engine" not in data:
+                # Saved before there were model servers, which know no Hugging Face names.
+                self.vars["model"].set("")
+                self.vars["max_new_tokens"].set(BACKEND_DEFAULT_MAX_TOKENS)
             if Path(self.vars["checkpoint"].get()).name == OLD_CAPTIONS_FILE:
                 self.vars["checkpoint"].set(str(default_captions_path()))
             self._apply_theme(self.vars["theme"].get())

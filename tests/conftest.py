@@ -4,6 +4,7 @@ import pytest
 import torch
 import transformers
 from helpers import make_image, read_rows
+from stand_in_server import StandInServer
 
 from dubframe import cli, shutdown
 
@@ -40,12 +41,38 @@ def photos(work):
     return folder
 
 
+@pytest.fixture(scope="session")
+def _running_server():
+    server = StandInServer()
+    yield server
+    server.close()
+
+
 @pytest.fixture
-def run(work):
+def server(_running_server):
+    """The stand-in model server, as it is when freshly started."""
+    _running_server.kind = "llama.cpp"
+    _running_server.reset()
+    return _running_server
+
+
+@pytest.fixture
+def engine_name():
+    """The engine that ``run`` uses. Tests that should hold for both set it to each in turn."""
+    return "server"
+
+
+@pytest.fixture
+def run(work, server, engine_name):
     """Run the renamer's command line and return its exit code."""
 
     def _run(*args):
-        return cli.main([str(arg) for arg in args])
+        args = [str(arg) for arg in args]
+        if "--engine" not in args and ("--input" in args or "--probe" in args):
+            args += ["--engine", engine_name]
+        if args[-2:] == ["--engine", "server"] and "--server" not in args:
+            args += ["--server", server.url]
+        return cli.main(args)
 
     return _run
 

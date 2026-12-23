@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import argparse
 import logging
-from collections.abc import Iterable
+from collections import deque
+from collections.abc import Iterable, Iterator
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
-from queue import Empty, Full, Queue
-from threading import Event, Thread
+from threading import Lock
 from typing import Any
 
 from PIL import ExifTags, Image, ImageOps
@@ -16,13 +16,7 @@ from tqdm import tqdm
 
 from . import shutdown
 from .captions import Captions, fingerprint
-from .engine import (
-    PROMPT,
-    free_gpu_memory,
-    generate_caption_from_inputs,
-    prepare_caption_inputs,
-    runs_on_gpu,
-)
+from .engine import Engine, EngineError, PhotoError
 from .names import NameBook, build_stem, validate_caption
 from .proposals import Proposal
 
@@ -43,19 +37,6 @@ IMAGE_EXTENSIONS = frozenset(
 )
 
 
-@dataclass
-class PreparedItem:
-    """CPU-side prepared sample for the GPU inference stage."""
-
-    path: Path
-    photo: str  # the fingerprint of its contents
-    width: int
-    height: int
-    size_bytes: int
-    model_inputs: dict[str, Any] | None = None
-    error: str | None = None
-
-
 def iter_images(root: Path, recursive: bool) -> Iterable[Path]:
     pattern = "**/*" if recursive else "*"
     for path in sorted(root.glob(pattern)):
@@ -69,230 +50,188 @@ def upright_size(img: Image.Image) -> tuple[int, int]:
     return (img.height, img.width) if turned else img.size
 
 
-_PREFETCH_SENTINEL = object()
+@dataclass
+class Outcome:
+    """What came of one photo."""
+
+    path: Path
+    width: int = 0
+    height: int = 0
+    size_bytes: int = 0
+    raw_caption: str = ""
+    reused: bool = False
+    error: str = ""
 
 
-def _offer_queue_item(
-    work_queue: Queue[PreparedItem | object],
-    item: PreparedItem | object,
-    stop_event: Event,
-) -> bool:
-    while True:
-        if stop_event.is_set():
-            return False
+@dataclass
+class PreparedPhoto:
+    fingerprint: str
+    width: int
+    height: int
+    size_bytes: int
+    ready_for_model: Any  # None when its caption was finished before
+
+
+class Captioner:
+    """Captions photos with an engine, several at a time, and keeps each caption at once."""
+
+    def __init__(self, engine: Engine, captions: Captions, look_ahead: int):
+        self.engine = engine
+        self.captions = captions
+        self.window = engine.at_once + max(1, look_ahead)
+        self.preparing = ThreadPoolExecutor(engine.at_once, thread_name_prefix="prepare")
+        self.asking = ThreadPoolExecutor(engine.at_once, thread_name_prefix="caption")
+        self.stopping = False
+        self.engine_failed = False
+        self._lock = Lock()
+        self._photo_locks: dict[str, Lock] = {}
+
+    def run(self, paths: Iterable[Path]) -> Iterator[Outcome]:
+        """Give the outcomes in the order of the photos. Ends early after Ctrl+C."""
+        waiting: deque[Future[Outcome | None]] = deque()
+        current: list[Future[Outcome | None]] = []
+        remaining = iter(paths)
         try:
-            work_queue.put(item, timeout=0.1)
-            return True
-        except Full:
-            continue
+            while True:
+                while len(waiting) < self.window and (path := next(remaining, None)):
+                    prepared = self.preparing.submit(self._prepare, path)
+                    waiting.append(self.asking.submit(self._caption, path, prepared))
+                if not waiting:
+                    return
+                current = [waiting.popleft()]
+                outcome = self._wait_for(current[0])
+                if outcome:
+                    yield outcome
+                if shutdown.requested:
+                    # Some of the photos under way may have finished, in any order.
+                    for future in waiting:
+                        if outcome := self._wait_for(future):
+                            yield outcome
+                    return
+        finally:
+            self._stop()
+            # Nothing may still be saving a caption when the caller closes the file.
+            for future in [*current, *waiting]:
+                while not future.done():
+                    wait([future], timeout=0.1)
 
-
-def _preprocess_worker(
-    paths: list[Path],
-    processor,
-    prompt: str,
-    captions: Captions,
-    work_queue: Queue[PreparedItem | object],
-    stop_event: Event,
-    pin_memory: bool,
-) -> None:
-    for path in paths:
-        if stop_event.is_set():
-            break
-
-        photo = ""
+    def _wait_for(self, future: Future[Outcome | None]) -> Outcome | None:
+        # Short waits, because Windows only lets Ctrl+C through between them. wait() alone never
+        # ends for a photo that was cancelled before it began, so done() decides.
+        while not future.done():
+            wait([future], timeout=0.1)
+            if shutdown.requested:
+                self._stop()
         try:
-            photo = fingerprint(path)
-            finished = captions.get(photo) is not None
-            with Image.open(path) as img:
-                size_bytes = path.stat().st_size
-                if not finished:
-                    img = ImageOps.exif_transpose(img).convert("RGB")
-                    width, height = img.size
-                else:
-                    width, height = upright_size(img)
+            return future.result()
+        except CancelledError:
+            return None
 
-                if finished:
-                    item = PreparedItem(
-                        path=path,
-                        photo=photo,
-                        width=width,
-                        height=height,
-                        size_bytes=size_bytes,
-                    )
-                else:
-                    model_inputs = prepare_caption_inputs(
-                        processor,
-                        img,
-                        prompt,
-                        pin_memory=pin_memory,
-                    )
-                    item = PreparedItem(
-                        path=path,
-                        photo=photo,
-                        width=width,
-                        height=height,
-                        size_bytes=size_bytes,
-                        model_inputs=model_inputs,
-                    )
-        except Exception as exc:
-            item = PreparedItem(
-                path=path,
-                photo=photo,
-                width=0,
-                height=0,
-                size_bytes=0,
-                error=f"{type(exc).__name__}: {exc}",
+    def _stop(self) -> None:
+        if not self.stopping:
+            self.stopping = True
+            self.engine.stop()
+            self.preparing.shutdown(wait=False, cancel_futures=True)
+            self.asking.shutdown(wait=False, cancel_futures=True)
+
+    def _prepare(self, path: Path) -> PreparedPhoto:
+        photo = fingerprint(path)
+        with Image.open(path) as image:
+            size_bytes = path.stat().st_size
+            if self.captions.get(photo) is not None:
+                return PreparedPhoto(photo, *upright_size(image), size_bytes, None)
+            upright = ImageOps.exif_transpose(image).convert("RGB")
+            return PreparedPhoto(photo, *upright.size, size_bytes, self.engine.prepare(upright))
+
+    def _caption(self, path: Path, preparation: Future[PreparedPhoto]) -> Outcome | None:
+        """The outcome for one photo, or None when the run stopped before it."""
+        try:
+            prepared = preparation.result()
+            # Two identical photos wait for each other here, so the second reuses the caption.
+            with self._lock_for(prepared.fingerprint):
+                caption = self.captions.get(prepared.fingerprint)
+                reused = caption is not None
+                if caption is None:
+                    if self.stopping or self.engine_failed or shutdown.requested:
+                        return None
+                    caption = self.engine.caption(prepared.ready_for_model)
+                    self.captions.save(prepared.fingerprint, caption)
+            return Outcome(
+                path,
+                prepared.width,
+                prepared.height,
+                prepared.size_bytes,
+                caption,
+                reused,
             )
+        except EngineError:
+            self.engine_failed = True  # so that no other photo is tried meanwhile
+            raise
+        except CancelledError:
+            raise
+        except Exception as exc:
+            if self.stopping or shutdown.requested:
+                return None
+            kind = "" if isinstance(exc, PhotoError) else f"{type(exc).__name__}: "
+            return Outcome(path, error=f"{kind}{exc}")
 
-        if not _offer_queue_item(work_queue, item, stop_event):
-            return
-
-    _offer_queue_item(work_queue, _PREFETCH_SENTINEL, stop_event)
-
-
-def collect_proposals(args: argparse.Namespace, model, processor, device: str) -> list[Proposal]:
-    settings = {
-        "engine": "transformers",
-        "model": args.model,
-        "quant": args.quant,
-        "prompt": args.prompt or PROMPT,
-        "max_pixels": args.max_pixels,
-        "max_new_tokens": args.max_new_tokens,
-    }
-    with Captions(args.checkpoint, settings) as captions:
-        return caption_photos(args, model, processor, device, captions)
+    def _lock_for(self, photo: str) -> Lock:
+        with self._lock:
+            return self._photo_locks.setdefault(photo, Lock())
 
 
-def caption_photos(
-    args: argparse.Namespace, model, processor, device: str, captions: Captions
+def find_photos(folder: Path, recursive: bool, limit: int) -> list[Path]:
+    paths = list(iter_images(folder, recursive))
+    return paths[:limit] if limit > 0 else paths
+
+
+def propose_names(
+    paths: list[Path],
+    engine: Engine,
+    captions: Captions,
+    names: NameBook,
+    *,
+    look_ahead: int,
+    include_filesize: bool,
+    max_slug_length: int,
+    show_progress: bool,
 ) -> list[Proposal]:
-    paths = list(iter_images(args.input, args.recursive))
-    if args.limit > 0:
-        paths = paths[: args.limit]
-
-    if not paths:
-        log.warning("No images found in %s", args.input)
-        return []
-
+    """Caption the photos and propose a name for each."""
     log.info("Found %d images to process", len(paths))
-
-    prompt = args.prompt or PROMPT
-    names = NameBook(args.input, for_copies=args.copy)
     proposals: list[Proposal] = []
-    new_captions = 0
-    cached_captions = 0
-
-    prefetch = max(1, args.prefetch)
-    pin_memory = runs_on_gpu(device)
-    work_queue: Queue[PreparedItem | object] = Queue(maxsize=prefetch)
-    stop_event = Event()
-    producer = Thread(
-        target=_preprocess_worker,
-        args=(paths, processor, prompt, captions, work_queue, stop_event, pin_memory),
-        daemon=True,
-    )
-    producer.start()
-
-    progress = tqdm(total=len(paths), desc="Captioning", unit="img", disable=args.verbose >= 2)
-
-    try:
-        while True:
-            if shutdown.requested:
-                stop_event.set()
-
-            try:
-                work_item = work_queue.get(timeout=0.2)
-            except Empty:
-                if not producer.is_alive():
-                    break
-                continue
-
-            if work_item is _PREFETCH_SENTINEL:
-                break
-
-            path = work_item.path
-
-            try:
-                if work_item.error is not None:
-                    raise RuntimeError(work_item.error)
-
-                # Looked up again, because an identical photo may just have been captioned.
-                raw_caption = captions.get(work_item.photo)
-                if raw_caption is not None:
-                    cached_captions += 1
-                    log.debug("Finished before: %s", path.name)
-                else:
-                    if work_item.model_inputs is None:
-                        raise RuntimeError("Missing preprocessed model inputs")
-
-                    raw_caption = generate_caption_from_inputs(
-                        model,
-                        processor,
-                        work_item.model_inputs,
-                        args.max_new_tokens,
-                        device,
-                        non_blocking=pin_memory,
-                    )
-                    captions.save(work_item.photo, raw_caption)
-                    new_captions += 1
-
-                    # VRAM hygiene
-                    free_gpu_memory()
-
-                caption = validate_caption(raw_caption)
-                stem = build_stem(
-                    caption,
-                    work_item.width,
-                    work_item.height,
-                    work_item.size_bytes,
-                    args.include_filesize,
-                    args.max_slug_length,
-                )
-                new_name, status = names.choose(path, stem)
-
-                proposals.append(
-                    Proposal(
-                        source=str(path.absolute()),
-                        caption=caption,
-                        stem=stem,
-                        width=work_item.width,
-                        height=work_item.height,
-                        size_bytes=work_item.size_bytes,
-                        new_name=new_name,
-                        status=status,
-                    )
-                )
-
-            except Exception as exc:
-                log.error("Failed on %s: %s", path, exc)
-                proposals.append(
-                    Proposal(
-                        source=str(path.absolute()),
-                        caption=f"ERROR: {exc}",
-                        stem="",
-                        width=0,
-                        height=0,
-                        size_bytes=0,
-                        new_name=path.name,
-                        status="error",
-                    )
-                )
-
-            progress.update(1)
-
-            if shutdown.requested:
-                log.warning("Shutdown: stopping after %d/%d images", len(proposals), len(paths))
-                break
-    finally:
-        progress.close()
-        stop_event.set()
-        producer.join(timeout=2.0)
-
-    log.info(
-        "Captioning complete — %d new, %d cached, %d total",
-        new_captions,
-        cached_captions,
-        len(proposals),
-    )
+    reused = 0
+    outcomes = Captioner(engine, captions, look_ahead).run(paths)
+    for photo in tqdm(
+        outcomes, total=len(paths), desc="Captioning", unit="img", disable=not show_progress
+    ):
+        source = str(photo.path.absolute())
+        if photo.error:
+            log.error("Failed on %s: %s", photo.path, photo.error)
+            caption = f"ERROR: {photo.error}"
+            proposals.append(Proposal(source, caption, "", 0, 0, 0, photo.path.name, "error"))
+            continue
+        reused += photo.reused
+        caption = validate_caption(photo.raw_caption)
+        stem = build_stem(
+            caption,
+            photo.width,
+            photo.height,
+            photo.size_bytes,
+            include_filesize,
+            max_slug_length,
+        )
+        new_name, status = names.choose(photo.path, stem)
+        proposals.append(
+            Proposal(
+                source=source,
+                caption=caption,
+                stem=stem,
+                width=photo.width,
+                height=photo.height,
+                size_bytes=photo.size_bytes,
+                new_name=new_name,
+                status=status,
+            )
+        )
+    log.info("Captioned %d photos, %d of them before this run", len(proposals), reused)
     return proposals
