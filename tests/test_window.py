@@ -61,15 +61,17 @@ def window(shared_window, work, monkeypatch):
     return window
 
 
-def finish(window, timeout=60):
-    """Let the window work until the command it started has ended."""
+def finish(window, timeout=60, code=None):
+    """Let the window work until the command it started has ended. Returns what it said."""
     deadline = time.monotonic() + timeout
     window.update()
     while window.worker.is_alive() or window.proc is not None:
         assert time.monotonic() < deadline, "the command did not finish"
         window.update()
         time.sleep(0.02)
-    return window.console.text.get("1.0", "end")
+    said = window.console.text.get("1.0", "end")
+    assert code is None or f"exited with code {code}]" in said, said
+    return said
 
 
 def test_every_button_runs_a_command_dubframe_accepts(window, photos, monkeypatch):
@@ -494,7 +496,7 @@ def test_names_edited_during_a_run_stay(server, window, edited, monkeypatch):
     answer(monkeypatch, True)
     window.run_dry_run()
     window._handle_table_edit(1, "while it ran.png")
-    finish(window)
+    finish(window, code=0)
     window.update()
     assert window.csv_rows[1]["proposed_name"] == "while it ran.png"
     assert window.dirty_csv
@@ -509,7 +511,7 @@ def test_a_finished_run_loads_its_csv(server, window, edited, monkeypatch):
     window.vars["server"].set(server.url)
     answer(monkeypatch, False)
     window.run_dry_run()
-    finish(window)
+    finish(window, code=0)
     window.update()
     assert not window.dirty_csv
     assert window.csv_rows[0]["proposed_name"] != "mine.png"
