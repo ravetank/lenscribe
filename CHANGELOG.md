@@ -59,6 +59,7 @@ All notable changes to this project will be documented in this file.
   on the next run.
 - The window no longer loses edited names. It asks before a new run, another CSV or closing would
   replace them, counts a name that was typed but not confirmed, and saves to the CSV they came from.
+- A run started within five seconds of pressing Stop is no longer cut off.
 - Saving in the window keeps extra columns, and keeps a copy of a CSV that another program changed.
 - The box for the new name was squeezed out of view, and the Main tab was cut off in a low window.
 - Copies in an output folder inside the photo folder are no longer captioned as new photos.

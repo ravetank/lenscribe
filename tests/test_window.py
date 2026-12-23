@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 import time
 
 import pytest
@@ -557,3 +559,41 @@ def test_everything_needed_is_in_view(window, edited, size):
     assert page.bar.winfo_ismapped() == page.is_cut_off(), "what is cut off can be scrolled to"
     window.geometry("1540x1000")
     window.notebook.select(window.review_tab)
+
+
+def test_stop_never_ends_a_run_that_was_started_later(server, window, photos, monkeypatch):
+    for number, colour in enumerate(("red", "green", "blue")):
+        make_image(photos / f"{number}.png", colour)
+    window.vars["input_dir"].set(str(photos))
+    window.vars["server"].set(server.url)
+    server.seconds = 0.5
+    later = []
+    real_after = window.after
+
+    def after(delay, call=None, *args):
+        if delay == 5000:
+            return later.append(lambda: call(*args))
+        return real_after(delay, call, *args)
+
+    monkeypatch.setattr(window, "after", after)
+    window.run_dry_run()
+    while not server.requests:
+        window.update()
+        time.sleep(0.01)
+    window.stop_process()
+    finish(window, code=130)
+    (kill,) = later
+
+    asked = len(server.requests)
+    window.run_dry_run()
+    while len(server.requests) == asked:
+        window.update()
+        time.sleep(0.01)
+    kill()  # as the timer would, five seconds after Stop
+    assert "[force kill]" not in finish(window, code=0)
+
+
+def test_a_command_that_does_not_stop_is_ended(window, monkeypatch):
+    stuck = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    window._force_kill(stuck)
+    assert stuck.wait(10) != 0

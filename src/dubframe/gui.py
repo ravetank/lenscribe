@@ -1749,13 +1749,14 @@ class App(tk.Tk):
             except Exception:
                 pass
         # Long enough for a server that Dubframe started to be stopped too.
-        self.after(5000, self._force_kill_if_running)
+        self.after(5000, self._force_kill, self.proc)
 
-    def _force_kill_if_running(self) -> None:
-        if self.proc is not None and self.proc.poll() is None:
+    def _force_kill(self, stopped: subprocess.Popen) -> None:
+        """End the command that was asked to stop, and never one that was started since."""
+        if stopped.poll() is None:
             try:
                 self.console.write_events([("system", "[force kill]\n")])
-                self.proc.kill()
+                stopped.kill()
             except Exception:
                 pass
 
