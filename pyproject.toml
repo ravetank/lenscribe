@@ -62,7 +62,7 @@ version = { attr = "dubframe.__version__" }
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # tests/stubs holds stand-ins for PyTorch and the model, so no GPU or download is needed.
-pythonpath = ["src", "tests/stubs"]
+pythonpath = ["src", "tests/stubs", "tools"]
 addopts = "-q"
 
 [tool.ruff]

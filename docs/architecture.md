@@ -20,6 +20,10 @@ Dubframe is one package, `src/dubframe`, with one command, `dubframe`.
 | `folders.py` | Where the settings and captions are kept |
 | `shutdown.py` | Lets Ctrl+C, or the window's Stop button, end a run cleanly |
 
+`tools/compare_models.py` measures models on real photos to choose the default one, and
+`tools/judging_page.py` is its page for judging names. They aren't part of the installed app.
+[model-test.md](model-test.md) says how to use them.
+
 A run goes scan, caption, propose, write the CSV, and stops there. Applying the CSV and undoing
 are separate runs, and neither needs a model.
 

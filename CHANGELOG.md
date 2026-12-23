@@ -44,6 +44,7 @@ All notable changes to this project will be documented in this file.
 - `--skip-bad-rows` applies the rows of a CSV that can be done and lists the others. The window
   offers the same.
 - Names can be passed from photo to photo in one CSV, in any row order.
+- A blind test on your own photos, `tools/compare_models.py`, to choose the default model.
 - `--apply-csv` can go with `--copy`, to copy from an edited CSV. The window offered this, but the
   command refused it. Photos that already have the right name are copied too.
 

@@ -153,8 +153,9 @@ old settings the first time you start it from the folder that holds
 `qwen_renamer_gui_config.json`.
 
 Captions used to come from a model loaded by the script itself. That still works with
-`--engine transformers`, until the two have been compared on real photos. It needs PyTorch for your
-card from [pytorch.org](https://pytorch.org/get-started/locally/), with `torchvision`, and then
+`--engine transformers`, until the two have been [compared on real photos](docs/model-test.md). It
+needs PyTorch for your card from [pytorch.org](https://pytorch.org/get-started/locally/), with
+`torchvision`, and then
 `uv pip install transformers accelerate bitsandbytes qwen-vl-utils`. `--quant` and `--gpu` only go
 with this engine, because a model server has its own settings for them.
 
