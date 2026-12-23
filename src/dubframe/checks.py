@@ -5,7 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .proposals import CsvRow, Proposal, read_csv
@@ -49,6 +49,9 @@ def check_csv(path: Path, output_dir: Path | None = None) -> CheckedCsv:
     stuck: dict[str, int] = {}  # photos that keep their name because their row has a problem
 
     for row in read_csv(path):
+        if output_dir and row.status == "same-name":
+            # The name is right, so there is nothing to rename, but a copy is still wanted.
+            row = replace(row, status="ready")
         found = row_problems(row)
         if not found and row.status == "ready":
             source = Path(row.source).absolute()
@@ -145,6 +148,10 @@ def long_paths_allowed() -> bool:
 def place(path: Path) -> str:
     """One spelling for every way to write the same path on this system."""
     return os.path.normcase(os.path.abspath(path))
+
+
+def is_inside(path: Path, folder: Path) -> bool:
+    return Path(place(folder)) in Path(place(path)).parents
 
 
 def differs_only_in_case(first: Path, second: Path) -> bool:

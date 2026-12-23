@@ -218,11 +218,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "One bad row stops the run before any photo changes.",
     )
     gx.add_argument(
-        "--copy",
-        action="store_true",
-        help="Copy renamed files to --output-dir instead of renaming.",
-    )
-    gx.add_argument(
         "--undo",
         type=Path,
         default=None,
@@ -253,7 +248,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         metavar="DIR",
-        help="Destination for --copy mode (required with --copy).",
+        help="Destination for --copy mode (required with --copy). When it is inside --input, the "
+        "copies already in it are never treated as new photos.",
+    )
+    g_copy.add_argument(
+        "--copy",
+        action="store_true",
+        help="Copy renamed files to --output-dir instead of renaming. Add --apply-csv to copy from "
+        "an edited CSV.",
     )
 
     g_misc = p.add_argument_group("misc")
@@ -321,6 +323,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     if args.undo_run is not None and not args.undo:
         p.error("--undo-run needs --undo")
+
+    if args.copy and (args.apply or args.undo or args.probe):
+        p.error("--copy goes alone or with --apply-csv")
 
     if args.copy and not args.output_dir:
         p.error("--copy requires --output-dir")
@@ -503,7 +508,7 @@ def run(argv: list[str] | None = None) -> int:
         for folder in {Path.cwd(), args.input.absolute()}:
             captions.set_aside_if_unusable(folder / captions.OLD_FILE)
 
-    paths = find_photos(args.input, args.recursive, args.limit)
+    paths = find_photos(args.input, args.recursive, args.limit, skip=args.output_dir)
     if not paths:
         print("No images to process.")
         return 0

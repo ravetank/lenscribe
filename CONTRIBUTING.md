@@ -16,7 +16,7 @@ uv run ruff format --check .
 
 The tests use stand-ins for PyTorch and the vision model, so they need no GPU and download no
 model. The window tests need a screen; on Linux without one, put `xvfb-run -a` in front of the
-pytest command. Tests reported as `xfailed` are known faults. Each one names the plan step that fixes it.
+pytest command.
 
 ## Pull requests
 

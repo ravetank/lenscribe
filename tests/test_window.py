@@ -46,10 +46,16 @@ def window(shared_window, work, monkeypatch):
     window, fresh = shared_window
     use_settings_in(work / "settings", monkeypatch)
     monkeypatch.setattr(gui.messagebox, "askyesno", lambda *_a, **_k: True)
+    monkeypatch.setattr(gui.messagebox, "askyesnocancel", lambda *a, **_k: pytest.fail(str(a)))
     monkeypatch.setattr(gui.messagebox, "showerror", lambda *a, **_k: pytest.fail(str(a)))
     monkeypatch.setattr(gui.messagebox, "showwarning", lambda *a, **_k: pytest.fail(str(a)))
     for name, value in fresh.items():
         window.vars[name].set(value)
+    window.csv_table.close_editor(commit=False)
+    window.csv_rows, window.loaded_csv = [], None
+    window.selected_index = window.shown_index = None
+    window.search_var.set("")
+    window.apply_review_filters()
     window.set_csv_dirty(False)
     window.server_key.set("")
     return window
@@ -275,3 +281,277 @@ def test_settings_of_the_old_scripts_are_picked_up_once(window, work):
     window.load_config()
     assert window.vars["prompt"].get() == "new"
     assert json.loads(old.read_text(encoding="utf-8"))["prompt"] == "old"
+
+
+@pytest.fixture
+def edited(run, window, photos):
+    """Two photos in a loaded CSV, with one name edited and not saved."""
+    make_image(photos / "a.png", "red")
+    make_image(photos / "b.png", "green")
+    csv_path = photos / "proposals.csv"
+    run("--input", photos, "--csv", csv_path)
+    window.vars["input_dir"].set(str(photos))
+    window.load_csv(csv_path)
+    window._handle_table_edit(0, "mine.png")
+    assert window.dirty_csv
+    return csv_path
+
+
+def answer(monkeypatch, value):
+    """Answer the question about unsaved edits, and return the questions asked."""
+    asked = []
+    monkeypatch.setattr(
+        gui.messagebox, "askyesnocancel", lambda *a, **_k: asked.append(a[1]) or value
+    )
+    return asked
+
+
+ACTIONS = [
+    "run_dry_run",
+    "run_apply_now",
+    "run_copy_mode",
+    "load_csv_from_current_path",
+    "load_csv_from_dialog",
+    "on_close",
+]
+
+
+@pytest.fixture
+def acted(window, edited, monkeypatch):
+    """Collects what an action did, without running it for real."""
+    done = []
+    monkeypatch.setattr(window, "launch_command", lambda *_a: done.append("run"))
+    monkeypatch.setattr(window, "load_csv", lambda _path: done.append("load"))
+    monkeypatch.setattr(window, "destroy", lambda: done.append("close"))
+    monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **_k: str(edited))
+    return done
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_cancel_keeps_edits_and_stops_the_action(window, edited, acted, monkeypatch, action):
+    before = edited.read_bytes()
+    asked = answer(monkeypatch, None)
+    getattr(window, action)()
+    assert len(asked) == 1
+    assert acted == []
+    assert window.dirty_csv
+    assert window.csv_rows[0]["proposed_name"] == "mine.png"
+    assert edited.read_bytes() == before
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_yes_saves_edits_before_the_action(window, edited, acted, monkeypatch, action):
+    answer(monkeypatch, True)
+    getattr(window, action)()
+    assert len(acted) == 1
+    assert read_rows(edited)[0]["proposed_name"] == "mine.png"
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_no_goes_on_without_saving(window, edited, acted, monkeypatch, action):
+    before = edited.read_bytes()
+    answer(monkeypatch, False)
+    getattr(window, action)()
+    assert len(acted) == 1
+    assert edited.read_bytes() == before
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_nothing_is_asked_without_edits(window, edited, acted, action):
+    window.set_csv_dirty(False)
+    getattr(window, action)()
+    assert len(acted) == 1
+
+
+def test_a_failed_save_stops_the_action(window, edited, acted, monkeypatch):
+    answer(monkeypatch, True)
+    shown = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *a, **_k: shown.append(a[1]))
+
+    def refuse(*_a, **_k):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(gui, "replace_file", refuse)
+    window.run_dry_run()
+    assert acted == []
+    assert "still here" in shown[0]
+    assert window.dirty_csv
+    assert edited.exists()
+
+
+def test_a_name_typed_but_not_confirmed_is_kept(window, edited, monkeypatch):
+    window.set_csv_dirty(False)
+    window.select_row(1, source="detail")
+    window.selected_vars["proposed_name"].set("typed.png")
+    window.select_row(0, source="detail")
+    assert window.csv_rows[1]["proposed_name"] == "typed.png"
+    assert window.csv_rows[0]["proposed_name"] == "mine.png", "the other row is left alone"
+    assert window.selected_vars["proposed_name"].get() == "mine.png"
+    table = window.csv_table
+    shown = {i: table.tree.set(item, "proposed_name") for item, i in table.item_to_index.items()}
+    assert shown == {0: "mine.png", 1: "typed.png"}
+    assert window.dirty_csv
+    asked = answer(monkeypatch, None)
+    window.selected_vars["proposed_name"].set("typed too.png")
+    window.on_close()
+    assert asked
+    assert window.csv_rows[0]["proposed_name"] == "typed too.png"
+    assert window.save_csv()
+    assert [row["proposed_name"] for row in read_rows(edited)] == ["typed too.png", "typed.png"]
+
+
+def test_a_filter_does_not_move_a_typed_name_to_another_row(window, edited):
+    window.select_row(1, source="detail")
+    old = window.csv_rows[0]["proposed_name"]
+    window.selected_vars["proposed_name"].set("typed.png")
+    window.search_var.set("mine")
+    window.change_filters()
+    window.update()
+    assert window.filtered_indices == [0]
+    assert [row["proposed_name"] for row in window.csv_rows] == [old, "typed.png"]
+    window.search_var.set("")
+    window.change_filters()
+    assert len(window.filtered_indices) == 2
+
+
+def test_an_open_cell_in_the_table_counts_as_an_edit(window, edited):
+    window.set_csv_dirty(False)
+    table = window.csv_table
+    table.edit_widget = tk.Entry(table.tree)
+    table.edit_widget.insert(0, "from the cell.png")
+    table.editing_item = next(item for item, index in table.item_to_index.items() if index == 1)
+    assert window.save_csv()
+    assert read_rows(edited)[1]["proposed_name"] == "from the cell.png"
+
+
+def test_edits_go_to_the_csv_they_came_from(window, edited, work, monkeypatch):
+    other = work / "other"
+    other.mkdir()
+    theirs = other / "proposals.csv"
+    theirs.write_text("another folder's names", encoding="utf-8")
+    window.vars["input_dir"].set(str(other))
+    assert window.vars["csv_path"].get() == str(theirs)
+
+    asked = answer(monkeypatch, None)
+    assert not window.save_csv()
+    assert window.dirty_csv
+    assert str(edited) in asked[0]
+    assert str(theirs) in asked[0]
+
+    answer(monkeypatch, True)
+    assert window.save_csv()
+    assert read_rows(edited)[0]["proposed_name"] == "mine.png"
+    assert theirs.read_text(encoding="utf-8") == "another folder's names"
+
+    window.set_csv_dirty(True)
+    window.vars["csv_path"].set(str(theirs))
+    answer(monkeypatch, False)
+    assert window.save_csv()
+    assert read_rows(theirs)[0]["proposed_name"] == "mine.png"
+    kept = other / "proposals.old-1.csv"
+    assert kept.read_text(encoding="utf-8") == "another folder's names"
+
+
+def test_saving_keeps_a_csv_that_something_else_changed(window, edited):
+    edited.write_text("changed in Excel meanwhile", encoding="utf-8")
+    assert window.save_csv()
+    assert read_rows(edited)[0]["proposed_name"] == "mine.png"
+    kept = edited.with_name("proposals.old-1.csv")
+    assert kept.read_text(encoding="utf-8") == "changed in Excel meanwhile"
+    window._handle_table_edit(0, "again.png")
+    assert window.save_csv()
+    assert len(list(edited.parent.glob("proposals.old-*"))) == 1, "own saves aren't kept"
+
+
+def test_saving_keeps_columns_someone_added(window, edited, monkeypatch):
+    lines = edited.read_text(encoding="utf-8-sig").splitlines()
+    marked = [line + end for line, end in zip(lines, (",notes", ",keep me,", ","), strict=False)]
+    marked[1] = lines[1] + ",keep me"
+    edited.write_text("\n".join(marked), encoding="utf-8-sig")
+    window.load_csv(edited)
+    window._handle_table_edit(0, "mine.png")
+    assert window.save_csv()
+    rows = read_rows(edited)
+    assert rows[0]["notes"] == "keep me"
+    assert rows[0]["proposed_name"] == "mine.png"
+
+
+def test_a_csv_that_cannot_be_loaded_changes_nothing(window, edited, work, monkeypatch):
+    shown = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *a, **_k: shown.append(a[1]))
+    bad = work / "bad.csv"
+    for contents in (b"", b"source_path;proposed_name;status", b"\xff\xfe\x00s"):
+        bad.write_bytes(contents)
+        window.load_csv(bad)
+    assert len(shown) == 3
+    assert window.loaded_csv == edited
+    assert window.csv_rows[0]["proposed_name"] == "mine.png"
+    assert window.dirty_csv
+
+
+def test_names_edited_during_a_run_stay(server, window, edited, monkeypatch):
+    window.vars["server"].set(server.url)
+    answer(monkeypatch, True)
+    window.run_dry_run()
+    window._handle_table_edit(1, "while it ran.png")
+    finish(window)
+    window.update()
+    assert window.csv_rows[1]["proposed_name"] == "while it ran.png"
+    assert window.dirty_csv
+    assert "your edits stay" in window.status_bar_var.get()
+    # The run wrote the same path, and that CSV isn't lost by saving either.
+    fresh = edited.read_bytes()
+    assert window.save_csv()
+    assert fresh in [path.read_bytes() for path in edited.parent.glob("proposals.old-*.csv")]
+
+
+def test_a_finished_run_loads_its_csv(server, window, edited, monkeypatch):
+    window.vars["server"].set(server.url)
+    answer(monkeypatch, False)
+    window.run_dry_run()
+    finish(window)
+    window.update()
+    assert not window.dirty_csv
+    assert window.csv_rows[0]["proposed_name"] != "mine.png"
+
+
+def test_the_window_can_copy_from_a_reviewed_csv(window, edited, photos):
+    before = {name: data for name, data in snapshot(photos).items() if name.endswith(".png")}
+    window.vars["copy_mode"].set(True)
+    window.run_apply_csv()  # the fixture's yes also saves the edited name
+    assert "Applied: 2 | Skipped: 0" in finish(window)
+    assert (photos / "renamed_output" / "mine.png").exists()
+    after = snapshot(photos)
+    assert {name: after.get(name) for name in before} == before
+
+
+def test_applying_another_csv_leaves_the_edited_one_alone(window, edited, acted, work):
+    other = work / "other.csv"
+    other.write_bytes(edited.read_bytes())
+    window.vars["apply_csv_path"].set(str(other))
+    before = edited.read_bytes()
+    window.run_apply_csv()
+    assert acted == ["run"]
+    assert edited.read_bytes() == before
+    assert window.dirty_csv
+
+
+@pytest.mark.parametrize("size", ["1540x1000", "1240x820"])
+def test_everything_needed_is_in_view(window, edited, size):
+    window.geometry(size)
+    window.notebook.select(window.review_tab)
+    for _ in range(5):
+        window.update()
+        time.sleep(0.05)
+    if window.winfo_width() < 1240:
+        pytest.skip("the screen is too small for the window")
+    assert window.proposed_entry.winfo_width() > 200
+    assert window.csv_table.winfo_width() > 400
+    window.notebook.select(window.main_tab)
+    for _ in range(5):
+        window.update()
+        time.sleep(0.05)
+    page = window.main_tab
+    assert page.bar.winfo_ismapped() == page.is_cut_off(), "what is cut off can be scrolled to"
+    window.geometry("1540x1000")
+    window.notebook.select(window.review_tab)

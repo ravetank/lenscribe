@@ -16,6 +16,7 @@ from tqdm import tqdm
 
 from . import shutdown
 from .captions import Captions, fingerprint
+from .checks import is_inside
 from .engine import Engine, EngineError, PhotoError
 from .names import NameBook, build_stem, validate_caption
 from .proposals import Proposal
@@ -180,8 +181,11 @@ class Captioner:
             return self._photo_locks.setdefault(photo, Lock())
 
 
-def find_photos(folder: Path, recursive: bool, limit: int) -> list[Path]:
+def find_photos(folder: Path, recursive: bool, limit: int, skip: Path | None = None) -> list[Path]:
+    """The photos to caption, without those in ``skip``, a folder of copies inside ``folder``."""
     paths = list(iter_images(folder, recursive))
+    if skip and is_inside(skip, folder):
+        paths = [path for path in paths if not is_inside(path, skip)]
     return paths[:limit] if limit > 0 else paths
 
 

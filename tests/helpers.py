@@ -3,19 +3,8 @@
 import csv
 import hashlib
 
-import pytest
 from PIL import Image
 from transformers import COLOURS  # the stand-in in tests/stubs
-
-
-def known_fault(step, what, raises=AssertionError):
-    """Mark a fault found in the December 2026 audit that a later step fixes.
-
-    The test states the right behaviour, so today it is expected to fail. ``strict`` turns an
-    unexpected pass into a failure, so whoever fixes the fault has to remove the mark.
-    ``raises`` pins how it fails, so a new and different fault isn't hidden behind the mark.
-    """
-    return pytest.mark.xfail(strict=True, raises=raises, reason=f"plan step {step}: {what}")
 
 
 def make_image(path, colour="red", size=(64, 48), **save_options):

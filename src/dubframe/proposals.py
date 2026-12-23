@@ -74,15 +74,18 @@ def write_csv(path: Path, proposals: list[Proposal]) -> Path | None:
                 p.status,
             ]
         )
-    contents = text.getvalue().encode(CSV_ENCODING)
+    return replace_file(path, text.getvalue().encode(CSV_ENCODING))
 
+
+def replace_file(path: Path, contents: bytes, *, keep: bool = True) -> Path | None:
+    """Write a file in one step, and keep a different one that was there."""
     path.parent.mkdir(parents=True, exist_ok=True)
     kept = None
     if path.exists():
         if path.read_bytes() == contents:
             return None
-        kept = free_name_beside(path)
-    # Written in full first, so that a full disk can't cost the earlier CSV its place.
+        kept = free_name_beside(path) if keep else None
+    # Written in full first, so that a full disk can't cost the earlier file its place.
     unfinished = path.with_name(f".{path.name}.dubframe-part")
     try:
         unfinished.write_bytes(contents)

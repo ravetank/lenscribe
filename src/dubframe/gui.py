@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import io
 import json
 import os
 import queue
@@ -18,10 +20,10 @@ from tkinter import filedialog, messagebox, ttk
 from . import journal, shutdown
 from .captions import OLD_FILE as OLD_CAPTIONS_FILE
 from .captions import default_path as default_captions_path
-from .checks import CheckedCsv, check_csv
+from .checks import CheckedCsv, check_csv, place
 from .cli import DEFAULT_GPU, DEFAULT_QUANT, parse_args
 from .folders import settings_folder
-from .proposals import CSV_ENCODING, CsvError
+from .proposals import CSV_ENCODING, CsvError, read_csv, replace_file
 from .proposals import CSV_FIELDS as BACKEND_CSV_COLUMNS
 from .server_engine import DEFAULT_SERVER, KEY_VARIABLE
 
@@ -170,11 +172,56 @@ def palette_for(theme_name: str) -> dict[str, str]:
     return DARK if theme_name == "dark" else LIGHT
 
 
+def same_path(first: str | Path, second: str | Path) -> bool:
+    return bool(first and second) and place(Path(first).expanduser()) == place(
+        Path(second).expanduser()
+    )
+
+
+class ScrollFrame(ttk.Frame):
+    """Holds a page that gets a scrollbar when the window is too low to show all of it."""
+
+    def __init__(self, master: tk.Misc, **options):
+        super().__init__(master, **options)
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+        self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.bar.set)
+        self.page = ttk.Frame(self.canvas, style="Card.TFrame")
+        self.item = self.canvas.create_window(0, 0, anchor="nw", window=self.page)
+        for widget in (self.canvas, self.page):
+            widget.bind("<Configure>", self._fit)
+        self.bind_all("<MouseWheel>", self._wheel, add="+")
+        self.bind_all("<Button-4>", self._wheel, add="+")
+        self.bind_all("<Button-5>", self._wheel, add="+")
+
+    def _fit(self, _event) -> None:
+        self.canvas.itemconfigure(self.item, width=self.canvas.winfo_width())
+        self.canvas.configure(scrollregion=(0, 0, 0, self.page.winfo_reqheight()))
+        if self.is_cut_off():
+            self.bar.grid(row=0, column=1, sticky="ns")
+        else:
+            self.bar.grid_remove()
+            self.canvas.yview_moveto(0)
+
+    def is_cut_off(self) -> bool:
+        return self.page.winfo_reqheight() > self.canvas.winfo_height()
+
+    def _wheel(self, event) -> None:
+        over = self.winfo_containing(event.x_root, event.y_root)
+        if over is None or not str(over).startswith(str(self)) or not self.is_cut_off():
+            return
+        up = event.num == 4 or event.delta > 0
+        self.canvas.yview_scroll(-2 if up else 2, "units")
+
+
 class LogConsole(ttk.Frame):
     def __init__(self, master: tk.Misc, palette: dict[str, str]):
         super().__init__(master)
         self.palette = palette
-        self.text = tk.Text(self, wrap="word", height=12, relief="flat", borderwidth=0)
+        self.text = tk.Text(self, wrap="word", height=8, relief="flat", borderwidth=0)
         self.scroll = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
         self.text.configure(yscrollcommand=self.scroll.set)
         self.text.grid(row=0, column=0, sticky="nsew")
@@ -321,6 +368,11 @@ class CsvTable(ttk.Frame):
             self.tree.selection_set(first)
             self.tree.focus(first)
 
+    def show_name(self, index: int, name: str) -> None:
+        for item_id, item_index in self.item_to_index.items():
+            if item_index == index:
+                self.tree.set(item_id, "proposed_name", name)
+
     def get_selected_index(self) -> int | None:
         selected = self.tree.selection()
         if not selected:
@@ -351,7 +403,7 @@ class CsvTable(ttk.Frame):
         if not item_id or column_id != "#2":
             return
 
-        self._close_editor(commit=False)
+        self.close_editor(commit=False)
         bbox = self.tree.bbox(item_id, column_id)
         if not bbox:
             return
@@ -372,12 +424,12 @@ class CsvTable(ttk.Frame):
         self.edit_widget.select_range(0, "end")
         self.edit_widget.focus_set()
         self.edit_widget.place(x=x, y=y, width=width, height=height)
-        self.edit_widget.bind("<Return>", lambda e: self._close_editor(commit=True))
-        self.edit_widget.bind("<Escape>", lambda e: self._close_editor(commit=False))
-        self.edit_widget.bind("<FocusOut>", lambda e: self._close_editor(commit=True))
+        self.edit_widget.bind("<Return>", lambda e: self.close_editor(commit=True))
+        self.edit_widget.bind("<Escape>", lambda e: self.close_editor(commit=False))
+        self.edit_widget.bind("<FocusOut>", lambda e: self.close_editor(commit=True))
         self.editing_item = item_id
 
-    def _close_editor(self, commit: bool) -> None:
+    def close_editor(self, commit: bool) -> None:
         if self.edit_widget is None:
             return
         new_value = self.edit_widget.get().strip() if commit else None
@@ -386,7 +438,8 @@ class CsvTable(ttk.Frame):
 
         if commit and self.editing_item and new_value is not None:
             idx = self.item_to_index.get(self.editing_item)
-            if idx is not None and self.on_edit:
+            changed = idx is not None and new_value != self.rows[idx].get("proposed_name", "")
+            if changed and self.on_edit:
                 self.on_edit(idx, new_value)
 
         self.editing_item = None
@@ -599,6 +652,13 @@ class App(tk.Tk):
         self.filtered_indices: list[int] = []
         self.selected_index: int | None = None
         self.dirty_csv = False
+        self.edits = 0  # counts every edit, to tell whether any came during a run
+        self.edits_at_launch = 0
+        self.run_writes_csv = False
+        self.shown_index: int | None = None  # the row the review panel shows
+        self.loaded_csv: Path | None = None
+        self.loaded_digest = ""
+        self.csv_fields: list[str] = list(BACKEND_CSV_COLUMNS)
         self._syncing_selection = False
         self._auto_paths: dict[str, str] = {}
         self._thumb_cache: OrderedDict[tuple[str, int], object] = OrderedDict()
@@ -772,6 +832,8 @@ class App(tk.Tk):
 
         if hasattr(self, "console"):
             self.console.configure_theme(palette)
+        if hasattr(self, "main_tab"):
+            self.main_tab.canvas.configure(background=palette["panel"])
         if hasattr(self, "csv_table"):
             self.csv_table.configure_tags(palette)
         if hasattr(self, "thumbnail_browser"):
@@ -817,14 +879,14 @@ class App(tk.Tk):
         self.notebook = ttk.Notebook(self)
         self.notebook.grid(row=1, column=0, sticky="nsew", padx=14, pady=12)
 
-        self.main_tab = ttk.Frame(self.notebook, padding=12, style="Card.TFrame")
+        self.main_tab = ScrollFrame(self.notebook, padding=12, style="Card.TFrame")
         self.review_tab = ttk.Frame(self.notebook, padding=12, style="Card.TFrame")
         self.advanced_tab = ttk.Frame(self.notebook, padding=12, style="Card.TFrame")
         self.notebook.add(self.main_tab, text="Main")
         self.notebook.add(self.review_tab, text="Review")
         self.notebook.add(self.advanced_tab, text="Advanced")
 
-        self._build_main_tab(self.main_tab)
+        self._build_main_tab(self.main_tab.page)
         self._build_review_tab(self.review_tab)
         self._build_advanced_tab(self.advanced_tab)
 
@@ -1020,7 +1082,7 @@ class App(tk.Tk):
         ).grid(row=0, column=0, padx=(0, 12))
         ttk.Checkbutton(
             more_flags,
-            text="Enable --copy when applying an existing CSV",
+            text="Copy instead of rename when applying an existing CSV",
             variable=self.vars["copy_mode"],
         ).grid(row=0, column=1, padx=(0, 12))
         ttk.Label(more_flags, text="Verbosity").grid(row=0, column=2, padx=(16, 8))
@@ -1066,20 +1128,20 @@ class App(tk.Tk):
             values=["all", *BACKEND_STATUSES],
         )
         self.status_filter_combo.grid(row=0, column=1, sticky="w", padx=(0, 12))
-        self.status_filter_combo.bind("<<ComboboxSelected>>", lambda e: self.apply_review_filters())
+        self.status_filter_combo.bind("<<ComboboxSelected>>", lambda e: self.change_filters())
 
         ttk.Label(filters, text="Search").grid(row=0, column=2, sticky="w", padx=(0, 6))
         self.search_var = tk.StringVar()
         search_entry = ttk.Entry(filters, textvariable=self.search_var, width=42)
         search_entry.grid(row=0, column=3, sticky="w", padx=(0, 12))
-        search_entry.bind("<KeyRelease>", lambda e: self.apply_review_filters())
+        search_entry.bind("<KeyRelease>", lambda e: self.change_filters())
 
         self.only_changed_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             filters,
             text="Only changed names",
             variable=self.only_changed_var,
-            command=self.apply_review_filters,
+            command=self.change_filters,
         ).grid(row=0, column=4, sticky="w", padx=(0, 12))
 
         self.stats_var = tk.StringVar(value="0 rows")
@@ -1092,6 +1154,10 @@ class App(tk.Tk):
         right = ttk.Frame(split, style="Card.TFrame")
         split.add(left, weight=5)
         split.add(right, weight=3)
+        # Without these, the wide table takes all the room and hides the box for the new name.
+        for side, width in ((left, 640), (right, 460)):
+            side.configure(width=width, height=200)
+            side.grid_propagate(False)
 
         left.grid_columnconfigure(0, weight=1)
         left.grid_rowconfigure(0, weight=1)
@@ -1147,6 +1213,10 @@ class App(tk.Tk):
         self.proposed_entry = ttk.Entry(meta, textvariable=self.selected_vars["proposed_name"])
         self.proposed_entry.grid(row=2, column=1, sticky="ew", pady=4)
         self.proposed_entry.bind("<Return>", lambda e: self.commit_selected_proposed_name())
+        self.proposed_entry.bind("<FocusOut>", lambda e: self.keep_typed_name())
+        self.proposed_entry.bind(
+            "<Escape>", lambda e: self._update_detail_panel(self.selected_index)
+        )
         ttk.Button(meta, text="Commit", command=self.commit_selected_proposed_name).grid(
             row=2, column=2, padx=(8, 0), pady=4
         )
@@ -1283,6 +1353,8 @@ class App(tk.Tk):
 
     def set_csv_dirty(self, dirty: bool) -> None:
         self.dirty_csv = dirty
+        if dirty:
+            self.edits += 1
         self.csv_dirty_var.set("CSV has unsaved edits" if dirty else "CSV clean")
 
     def set_busy(self, busy: bool, status: str = "") -> None:
@@ -1345,6 +1417,8 @@ class App(tk.Tk):
         add_path("--rename-log", "rename_log")
         add_path("--checkpoint", "checkpoint")
         add_path("--log-file", "log_file")
+        # Always told, so that copies made earlier aren't taken for new photos.
+        add_path("--output-dir", "output_dir")
 
         args += self.engine_args()
         prompt = self.vars["prompt"].get().strip()
@@ -1415,6 +1489,8 @@ class App(tk.Tk):
             messagebox.showwarning("Busy", "Another command is already running.")
             return
 
+        self.edits_at_launch = self.edits
+        self.run_writes_csv = "--input" in args
         self.save_config()
         self.console.clear()
         pretty = " ".join(shlex.quote(part) for part in args)
@@ -1500,7 +1576,13 @@ class App(tk.Tk):
         self.after(90, self._drain_output_queue)
 
     def _after_process_done(self, rc: int) -> None:
-        if rc != 0:
+        if rc != 0 or not self.run_writes_csv:
+            return
+        self.keep_typed_name()
+        if self.edits != self.edits_at_launch:
+            self.status_bar_var.set(
+                "The new CSV wasn't loaded, so your edits stay. Save them, then press Load CSV"
+            )
             return
         csv_path_value = self.vars["csv_path"].get().strip()
         csv_path = Path(csv_path_value) if csv_path_value else None
@@ -1518,6 +1600,8 @@ class App(tk.Tk):
     def run_dry_run(self) -> None:
         if not self.validate_paths(require_input=True):
             return
+        if not self.settle_edits("making a new preview"):
+            return
         self._refresh_derived_paths(force=False)
         args = self.build_common_args()
         self.launch_command(args, "Running dry-run")
@@ -1529,12 +1613,17 @@ class App(tk.Tk):
             "Confirm rename", "This will caption and rename files immediately. Continue?"
         ):
             return
+        if not self.settle_edits("making new names"):
+            return
         self.prepare_rename_log_for_write()
         args = self.build_common_args() + ["--apply"]
         self.launch_command(args, "Captioning and renaming")
 
     def run_apply_csv(self) -> None:
-        if self.dirty_csv:
+        self.keep_typed_name()
+        chosen = self.vars["apply_csv_path"].get().strip() or self.vars["csv_path"].get().strip()
+        # Edits to one CSV are no reason to touch another one that was chosen here.
+        if self.dirty_csv and same_path(chosen, self.loaded_csv or chosen):
             if not messagebox.askyesno(
                 "Unsaved edits", "The CSV has unsaved edits. Save it first?"
             ):
@@ -1621,8 +1710,10 @@ class App(tk.Tk):
         if not output_dir:
             messagebox.showerror("Missing output folder", "Set a Copy output folder first.")
             return
+        if not self.settle_edits("making new names"):
+            return
         self.prepare_rename_log_for_write()
-        args = self.build_common_args() + ["--copy", "--output-dir", output_dir]
+        args = [*self.build_common_args(), "--copy"]
         self.launch_command(args, "Copying with generated names")
 
     def run_undo(self) -> None:
@@ -1674,7 +1765,7 @@ class App(tk.Tk):
             initialdir=str(Path(initial).parent if initial else Path.cwd()),
             filetypes=[("CSV", "*.csv"), ("All files", "*.*")],
         )
-        if path:
+        if path and self.settle_edits("loading another CSV"):
             self.vars["csv_path"].set(path)
             self.load_csv(Path(path))
 
@@ -1683,52 +1774,87 @@ class App(tk.Tk):
         if not path.is_file():
             messagebox.showerror("Missing CSV", f"CSV not found:\n{path}")
             return
-        self.load_csv(path)
+        if self.settle_edits("loading the CSV again"):
+            self.load_csv(path)
 
     def load_csv(self, path: Path) -> None:
         try:
-            with path.open("r", newline="", encoding=CSV_ENCODING) as handle:
-                reader = csv.DictReader(handle)
-                fieldnames = reader.fieldnames or []
-                missing = [name for name in BACKEND_CSV_COLUMNS if name not in fieldnames]
-                if missing:
-                    raise ValueError(f"Missing required columns: {', '.join(missing)}")
-                rows = []
-                for raw in reader:
-                    row = {name: str(raw.get(name, "") or "") for name in BACKEND_CSV_COLUMNS}
-                    row["status"] = row["status"].strip().lower()
-                    rows.append(row)
-
-            self.csv_rows = rows
-            self.vars["apply_csv_path"].set(str(path))
-            self.vars["csv_path"].set(str(path))
-            self.set_csv_dirty(False)
-            self._refresh_status_filter_values()
-            self.apply_review_filters()
-            self.status_bar_var.set(f"Loaded CSV: {path}")
-        except Exception as exc:
+            read_csv(path)  # explains what is wrong with a file that can't be used
+            contents = path.read_bytes()
+            reader = csv.DictReader(io.StringIO(contents.decode(CSV_ENCODING), newline=""))
+            fieldnames = [name.strip() for name in reader.fieldnames or []]
+            reader.fieldnames = fieldnames
+            missing = [name for name in BACKEND_CSV_COLUMNS if name not in fieldnames]
+            if missing:
+                raise CsvError(f"{path} has no column named {', '.join(missing)}")
+            rows = []
+            for raw in reader:
+                # Columns that someone added are kept too, so saving doesn't drop them.
+                row = {name: raw.get(name) or "" for name in fieldnames}
+                row["status"] = row["status"].strip().lower()
+                rows.append(row)
+        except (OSError, ValueError, csv.Error, CsvError) as exc:
             messagebox.showerror("CSV load failed", f"Could not load CSV:\n{exc}")
+            return
+
+        self.csv_table.close_editor(commit=False)
+        self.selected_index = self.shown_index = None
+        self.csv_rows = rows
+        self.csv_fields = fieldnames
+        self.loaded_csv = path
+        self.loaded_digest = hashlib.sha256(contents).hexdigest()
+        self.vars["apply_csv_path"].set(str(path))
+        self.vars["csv_path"].set(str(path))
+        self.set_csv_dirty(False)
+        self._refresh_status_filter_values()
+        self.apply_review_filters()
+        self.status_bar_var.set(f"Loaded CSV: {path}")
 
     def save_csv(self) -> bool:
-        path_text = self.vars["csv_path"].get().strip()
-        if not path_text:
-            messagebox.showerror("Missing CSV path", "Set a CSV path first.")
+        self.keep_typed_name()
+        if self.loaded_csv is None:
+            messagebox.showerror("Nothing to save", "Load a CSV first.")
             return False
-        path = Path(path_text)
+        path = self.loaded_csv
+        wanted = self.vars["csv_path"].get().strip()
+        if wanted and not same_path(wanted, path):
+            # The path follows the input folder, so it can point at another folder's CSV by now.
+            answer = messagebox.askyesnocancel(
+                "Save where?",
+                f"These rows came from\n{path}\n\nSave them there? No saves them as\n{wanted}",
+            )
+            if answer is None:
+                return False
+            if not answer:
+                path = Path(wanted).expanduser()
+
+        text = io.StringIO(newline="")
+        writer = csv.DictWriter(text, fieldnames=self.csv_fields)
+        writer.writeheader()
+        writer.writerows(self.csv_rows)
+        contents = text.getvalue().encode(CSV_ENCODING)
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("w", newline="", encoding=CSV_ENCODING) as handle:
-                writer = csv.DictWriter(handle, fieldnames=BACKEND_CSV_COLUMNS)
-                writer.writeheader()
-                for row in self.csv_rows:
-                    writer.writerow({name: row.get(name, "") for name in BACKEND_CSV_COLUMNS})
-            self.vars["apply_csv_path"].set(str(path))
-            self.set_csv_dirty(False)
-            self.status_bar_var.set(f"Saved CSV: {path}")
-            return True
-        except Exception as exc:
-            messagebox.showerror("CSV save failed", f"Could not save CSV:\n{exc}")
+            unchanged = (
+                same_path(path, self.loaded_csv)
+                and path.exists()
+                and hashlib.sha256(path.read_bytes()).hexdigest() == self.loaded_digest
+            )
+            # A file that another program or run wrote meanwhile is kept beside the new one.
+            kept = replace_file(path, contents, keep=not unchanged)
+        except OSError as exc:
+            messagebox.showerror(
+                "CSV save failed",
+                f"Could not save CSV:\n{exc}\n\nIs it open in another program? "
+                "Your edits are still here.",
+            )
             return False
+        self.loaded_csv = path
+        self.loaded_digest = hashlib.sha256(contents).hexdigest()
+        self.vars["apply_csv_path"].set(str(path))
+        self.set_csv_dirty(False)
+        also = f". The CSV that was there is now {kept.name}" if kept else ""
+        self.status_bar_var.set(f"Saved CSV: {path}{also}")
+        return True
 
     def _refresh_status_filter_values(self) -> None:
         discovered = {
@@ -1740,6 +1866,10 @@ class App(tk.Tk):
         self.status_filter_combo.configure(values=values)
         if self.status_filter_var.get() not in values:
             self.status_filter_var.set("all")
+
+    def change_filters(self) -> None:
+        self.keep_typed_name()
+        self.apply_review_filters()
 
     def apply_review_filters(self) -> None:
         search = self.search_var.get().strip().lower()
@@ -1802,6 +1932,8 @@ class App(tk.Tk):
     def select_row(self, index: int | None, *, source: str) -> None:
         if self._syncing_selection:
             return
+        if index != self.selected_index:
+            self.keep_typed_name()
         self._syncing_selection = True
         try:
             self.selected_index = index
@@ -1819,6 +1951,7 @@ class App(tk.Tk):
         self._update_detail_panel(None)
 
     def _update_detail_panel(self, index: int | None) -> None:
+        self.shown_index = index
         if index is None or index >= len(self.csv_rows):
             for var in self.selected_vars.values():
                 var.set("")
@@ -1858,12 +1991,35 @@ class App(tk.Tk):
     def commit_selected_proposed_name(self) -> None:
         if self.selected_index is None:
             return
-        self.csv_rows[self.selected_index]["proposed_name"] = (
-            self.selected_vars["proposed_name"].get().strip()
-        )
-        self.set_csv_dirty(True)
+        self.keep_typed_name()
         self.apply_review_filters()
         self.select_row(self.selected_index, source="detail")
+
+    def keep_typed_name(self) -> None:
+        """Count a name that was typed but not confirmed as an edit, instead of losing it."""
+        self.csv_table.close_editor(commit=True)
+        index = self.shown_index
+        if index is None or index >= len(self.csv_rows):
+            return
+        typed = self.selected_vars["proposed_name"].get().strip()
+        if typed != self.csv_rows[index].get("proposed_name", "").strip():
+            self.csv_rows[index]["proposed_name"] = typed
+            self.csv_table.show_name(index, typed)
+            self.set_csv_dirty(True)
+
+    def settle_edits(self, before: str) -> bool:
+        """Ask what to do with unsaved edits. Returns whether to go on."""
+        self.keep_typed_name()
+        if not self.dirty_csv:
+            return True
+        answer = messagebox.askyesnocancel(
+            "Unsaved edits",
+            f"Save the names you edited before {before}?\n\nNo loses them. Cancel changes nothing.",
+            icon="warning",
+        )
+        if answer is None:
+            return False
+        return self.save_csv() if answer else True
 
     def set_selected_proposed_to_original(self) -> None:
         if self.selected_index is None:
@@ -1894,6 +2050,7 @@ class App(tk.Tk):
     def copy_selected_proposed_name(self) -> None:
         if self.selected_index is None:
             return
+        self.keep_typed_name()
         self.clipboard_clear()
         self.clipboard_append(self.csv_rows[self.selected_index].get("proposed_name", ""))
         self.status_bar_var.set("Copied proposed name to clipboard")
@@ -2024,11 +2181,8 @@ class App(tk.Tk):
             self.append_system_log(f"[warning] failed to load config: {exc}\n")
 
     def on_close(self) -> None:
-        if self.dirty_csv:
-            if not messagebox.askyesno(
-                "Unsaved CSV edits", "You have unsaved CSV edits. Close anyway?"
-            ):
-                return
+        if not self.settle_edits("closing"):
+            return
         if self.proc is not None:
             if not messagebox.askyesno(
                 "Process running", "A process is still running. Close anyway?"

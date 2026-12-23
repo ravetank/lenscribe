@@ -64,6 +64,11 @@ be added to those settings, or old captions will be reused wrongly.
 that can be done and a list of problems. The command goes on only when that list is empty, or with
 `--skip-bad-rows`. The window runs the same check first, so it can show the list and ask.
 
+For a copy, a row marked `same-name` counts too, because a copy is wanted even when the name is right.
+
+The window remembers which CSV its rows came from and what that file held. Saving goes back to that
+file, and keeps a copy first if its contents are no longer the ones that were loaded.
+
 When a photo takes the name of another photo in the CSV, the other one is renamed first. Photos
 that trade names in a circle are refused, because no order works.
 

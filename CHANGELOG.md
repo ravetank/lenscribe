@@ -44,6 +44,8 @@ All notable changes to this project will be documented in this file.
 - `--skip-bad-rows` applies the rows of a CSV that can be done and lists the others. The window
   offers the same.
 - Names can be passed from photo to photo in one CSV, in any row order.
+- `--apply-csv` can go with `--copy`, to copy from an edited CSV. The window offered this, but the
+  command refused it. Photos that already have the right name are copied too.
 
 ### Fixed
 
@@ -55,6 +57,11 @@ All notable changes to this project will be documented in this file.
 - The window's Stop button ends a run cleanly on Windows, and keeps what is done.
 - A photo that already has the right name keeps it. It used to get `__2` added, and lose it again
   on the next run.
+- The window no longer loses edited names. It asks before a new run, another CSV or closing would
+  replace them, counts a name that was typed but not confirmed, and saves to the CSV they came from.
+- Saving in the window keeps extra columns, and keeps a copy of a CSV that another program changed.
+- The box for the new name was squeezed out of view, and the Main tab was cut off in a low window.
+- Copies in an output folder inside the photo folder are no longer captioned as new photos.
 - A second preview no longer overwrites an edited CSV. The earlier one is kept beside it.
 - A CSV saved by Excel as "CSV UTF-8" can be applied.
 - A name in a CSV can no longer put a photo in another folder or change its extension.

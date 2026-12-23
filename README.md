@@ -62,6 +62,7 @@ dubframe --input ./photos -v                 # write proposals.csv, rename nothi
 dubframe --apply-csv proposals.csv           # rename, using the CSV as you edited it
 dubframe --undo rename_log.json              # undo the latest run
 dubframe --input ./photos --copy --output-dir ./renamed   # copy instead of rename
+dubframe --apply-csv proposals.csv --copy --output-dir ./renamed   # copy, using your edited CSV
 dubframe --help                              # everything else
 ```
 
@@ -100,7 +101,11 @@ Fix the rows and apply again, or leave them out and rename the others:
 dubframe --apply-csv proposals.csv --skip-bad-rows
 ```
 
-The window lists the same problems and asks before it leaves rows out.
+The window lists the same problems and asks before it leaves rows out. It also asks before anything
+would replace names you edited but didn't save, and saves them to the CSV they came from.
+
+Copying never replaces a file in the output folder. When that folder is inside the photo folder,
+pass `--output-dir` for a preview too, as the window does, so the copies aren't taken for new photos.
 
 A new preview never replaces a CSV you edited. The one that was there is kept beside it as
 `proposals.old-1.csv`. If you save the CSV from Excel, choose the type "CSV UTF-8".
