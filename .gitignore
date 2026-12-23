@@ -55,6 +55,8 @@ thumbnails/
 preview_*.csv
 rename_log*.json
 undo_log*.json
+rename_log*.db
+rename_log*.db-journal
 checkpoint*.json
 checkpoint*.jsonl
 .caption_checkpoint.json

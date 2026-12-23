@@ -111,6 +111,9 @@ def test_review_edit_save_apply_and_undo(run, window, photos):
     assert (photos / chosen).exists()
     assert not (photos / "a.png").exists()
 
+    # After a restart the window only knows the folder, and must still find the latest run.
+    window.vars["rename_log"].set("")
+    window.vars["input_dir"].set(str(photos))
     window.run_undo()
     output = finish(window)
     assert "Restored: 2 | Failed: 0" in output

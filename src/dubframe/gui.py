@@ -16,6 +16,7 @@ from collections import OrderedDict
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from . import journal
 from .cli import parse_args
 from .proposals import CSV_FIELDS as BACKEND_CSV_COLUMNS
 
@@ -101,22 +102,6 @@ def settings_folder() -> Path:
 
 def normalize_path(path_str: str) -> str:
     return str(Path(path_str).expanduser()) if path_str else ""
-
-
-def iterated_path(path: Path) -> Path:
-    base = path.expanduser()
-    stem = base.stem
-    suffix = base.suffix or ".json"
-    parent = base.parent
-    candidate = base
-    if not candidate.exists():
-        return candidate
-    number = 1
-    while True:
-        candidate = parent / f"{stem}_{number:03d}{suffix}"
-        if not candidate.exists():
-            return candidate
-        number += 1
 
 
 def open_in_system(path: Path) -> None:
@@ -856,7 +841,7 @@ class App(tk.Tk):
             ("Undo", self.run_undo, "TButton"),
             ("Stop", self.stop_process, "TButton"),
             ("Open CSV Folder", self.open_csv_folder, "TButton"),
-            ("Open Rename Log Folder", self.open_log_folder, "TButton"),
+            ("Open Undo Log Folder", self.open_log_folder, "TButton"),
         ]
         self.action_buttons: list[ttk.Button] = []
         for col, (label, command, style_name) in enumerate(buttons):
@@ -912,7 +897,7 @@ class App(tk.Tk):
         self._path_row(
             parent,
             row,
-            "Rename log template",
+            "Undo log",
             "rename_log",
             filetypes=[("JSON", "*.json"), ("All files", "*.*")],
             is_file=True,
@@ -1171,10 +1156,9 @@ class App(tk.Tk):
             "4. Apply Existing CSV or Run and Apply.\n\n"
             "Path behavior\n\n"
             "• Preview CSV now follows the input folder root by default.\n"
-            "• Checkpoint, rename-log template, and output folder "
-            "can follow the input folder too.\n"
-            "• Rename logs auto-iterate so new runs do not append "
-            "into an older log by accident.\n\n"
+            "• Checkpoint, undo log, and output folder can follow the input folder too.\n"
+            "• The undo log keeps every run. Undo reverses the latest one, and pressing it "
+            "again reverses the one before.\n\n"
             "Practical notes\n\n"
             "• Max tokens default is 32 to match the backend.\n"
             "• Prefetch overlaps CPU decode with GPU work in the backend.\n"
@@ -1370,7 +1354,7 @@ class App(tk.Tk):
             if configured
             else Path(self.vars["input_dir"].get().strip() or ".") / "rename_log.json"
         )
-        chosen = iterated_path(base)
+        chosen = base.expanduser()
         chosen.parent.mkdir(parents=True, exist_ok=True)
         self.vars["rename_log"].set(str(chosen))
         return chosen
@@ -1557,13 +1541,13 @@ class App(tk.Tk):
             return
         rename_log = self.vars["rename_log"].get().strip()
         if not rename_log:
-            messagebox.showerror("Missing undo log", "Set the Rename log path first.")
+            messagebox.showerror("Missing undo log", "Set the Undo log path first.")
             return
         rename_log_path = Path(rename_log)
-        if not rename_log_path.is_file():
+        if not journal.exists(rename_log_path):
             messagebox.showerror("Missing undo log", f"Undo log not found:\n{rename_log_path}")
             return
-        if not messagebox.askyesno("Confirm undo", "Reverse renames from the current rename log?"):
+        if not messagebox.askyesno("Confirm undo", "Undo the latest run in this undo log?"):
             return
         args = [*COMMAND, "--undo", str(rename_log_path)]
         log_file = self.vars["log_file"].get().strip()

@@ -115,21 +115,33 @@ def test_bad_row_is_refused_and_reported(run, photos, work, proposed, column, va
     assert snapshot(photos) == before
 
 
-@known_fault(5, "Ctrl+C while captioning still renames what was captioned")
-def test_ctrl_c_during_apply_renames_nothing(run, photos, work, stop_after):
+def test_ctrl_c_while_captioning_renames_nothing(run, photos, work, stop_after, capsys):
     for index in range(6):
         make_image(photos / f"{index}.png", size=(64 + index, 48))
     before = snapshot(photos)
     stop_after(3)
 
-    run("--input", photos, "--apply")
+    assert run("--input", photos, "--apply") == 130
 
+    assert "No photo was changed" in capsys.readouterr().out
+    assert not (work / "rename_log.db").exists()
     assert snapshot(photos) == before
 
 
-def test_apply_writes_a_log_entry_for_each_rename(run, photos, work, proposed):
-    apply_rows(run, work, proposed)
+def test_every_run_leaves_a_readable_record(run, photos, work, proposed):
+    proposed[2]["status"] = "error"
+    proposed[1]["proposed_name"] = "a.png"
+    first, *_ = rows = [proposed[1], proposed[0], proposed[2]]
+    apply_rows(run, work, rows)
 
-    entries = json.loads((work / "rename_log.json").read_text(encoding="utf-8"))
-    assert [entry["mode"] for entry in entries] == ["rename"] * 3
-    assert {entry["original"] for entry in entries} == {row["source_path"] for row in proposed}
+    record = json.loads((work / "rename_log.json").read_text(encoding="utf-8"))
+    (only,) = record["runs"]
+    assert (only["action"], only["state"]) == ("rename", "applied")
+    assert only["settings"]["apply_csv"] == str(work / "edited.csv")
+    assert only["dubframe_version"]
+    skipped, done = only["changes"]
+    assert skipped["state"] == "skipped" and "already exists" in skipped["note"]
+    assert skipped["from"] == first["source_path"]
+    assert done["state"] == "done"
+    assert done["to"] == str(photos / proposed[0]["proposed_name"])
+    assert only["counts"] == {"skipped": 1, "done": 1, "left_alone": 0}

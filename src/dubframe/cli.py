@@ -13,16 +13,21 @@ from __future__ import annotations
 import argparse
 import logging
 import signal
+import sqlite3
 import sys
 from pathlib import Path
 
 from . import __version__, shutdown
-from .changes import execute_from_csv, execute_renames, undo_renames
+from .changes import execute_from_csv, execute_renames, undo_run
+from .journal import JournalError
 from .proposals import write_csv
 
 log = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "Qwen/Qwen3-VL-8B-Instruct"
+
+# The exit code a shell expects after Ctrl+C.
+STOPPED = 130
 
 AI_LIBRARIES = ("torch", "torchvision", "transformers", "qwen_vl_utils")
 
@@ -50,7 +55,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "  %(prog)s --input ./photos -v              # dry-run, generates CSV\n"
             "  # review / edit proposals.csv\n"
             "  %(prog)s --apply-csv proposals.csv         # apply edited CSV\n"
-            "  %(prog)s --undo rename_log.json            # oops, revert everything\n"
+            "  %(prog)s --undo rename_log.json            # oops, undo the latest run\n"
             "\n"
             "Or do all of it in a window:\n"
             "  %(prog)s gui\n"
@@ -176,9 +181,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         metavar="LOG",
-        help="Reverse renames using a rename log JSON.",
+        help="Undo the latest run in a rename log.",
     )
     gx.add_argument("--probe", action="store_true", help="Print environment info and exit.")
+
+    g_undo = p.add_argument_group("undo")
+    g_undo.add_argument(
+        "--undo-run",
+        type=int,
+        default=None,
+        metavar="N",
+        help="With --undo, undo run N instead of the latest one.",
+    )
 
     g_copy = p.add_argument_group("copy mode")
     g_copy.add_argument(
@@ -202,7 +216,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=Path("rename_log.json"),
         metavar="FILE",
-        help="Undo log path (default: rename_log.json).",
+        help="Where to record changes for undo (default: rename_log.json). "
+        "The journal itself is the .db file beside it.",
     )
     g_misc.add_argument(
         "-v",
@@ -225,10 +240,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if args.command == "gui" and len(argv) > 1:
         p.error("gui takes no other options; set them in the window")
 
+    if args.undo_run is not None and not args.undo:
+        p.error("--undo-run needs --undo")
+
     if args.copy and not args.output_dir:
         p.error("--copy requires --output-dir")
 
     return args
+
+
+def settings_of(args: argparse.Namespace) -> dict:
+    """The options of this run, for its record."""
+    return {
+        name: str(value) if isinstance(value, Path) else value
+        for name, value in vars(args).items()
+        if value is not None and name != "command"
+    }
 
 
 def open_window() -> int:
@@ -270,6 +297,21 @@ def keep_output_printable() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return run(argv)
+    except JournalError as exc:
+        log.error("%s. No photo was changed.", exc)
+        return 2
+    except sqlite3.Error as exc:
+        log.error(
+            "Stopped, because the undo journal can't be written: %s. Undo can still put back "
+            "what was changed.",
+            exc,
+        )
+        return 2
+
+
+def run(argv: list[str] | None = None) -> int:
     keep_output_printable()
     args = parse_args(argv)
     if args.command == "gui":
@@ -289,9 +331,9 @@ def main(argv: list[str] | None = None) -> int:
 
     # ── Undo mode ────────────────────────────────────────────────────────
     if args.undo:
-        restored, failed = undo_renames(args.undo)
+        restored, failed = undo_run(args.undo, args.undo_run)
         print(f"Restored: {restored} | Failed: {failed}")
-        return 1 if failed else 0
+        return STOPPED if shutdown.requested else int(failed > 0)
 
     # ── Apply from CSV ───────────────────────────────────────────────────
     if args.apply_csv:
@@ -303,9 +345,10 @@ def main(argv: list[str] | None = None) -> int:
             args.rename_log,
             copy_mode=args.copy,
             output_dir=args.output_dir,
+            settings=settings_of(args),
         )
         print(f"Applied: {success} | Skipped: {skipped}")
-        return 0
+        return STOPPED if shutdown.requested else 0
 
     # ── Standard pipeline: caption → CSV → optional apply ────────────────
     if not args.input.exists():
@@ -333,6 +376,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nWrote preview: {args.csv}")
     print(f"Ready: {ready} | Errors: {errors} | Total: {len(proposals)}")
 
+    if shutdown.requested:
+        print("Stopped. No photo was changed, and finished captions are kept for the next run.")
+        return STOPPED
+
     if not (args.apply or args.copy):
         print("Dry-run complete. Review the CSV, then re-run with --apply or --apply-csv.")
         return 0
@@ -342,7 +389,8 @@ def main(argv: list[str] | None = None) -> int:
         args.rename_log,
         copy_mode=args.copy,
         output_dir=args.output_dir,
+        settings=settings_of(args),
     )
     verb = "Copied" if args.copy else "Renamed"
     print(f"{verb}: {success} | Skipped: {skipped}")
-    return 0
+    return STOPPED if shutdown.requested else 0
