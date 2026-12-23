@@ -57,6 +57,9 @@ dubframe --input ./photos --copy --output-dir ./renamed   # copy instead of rena
 dubframe --help                              # everything else
 ```
 
+A photo that already has the right name is left alone, so you can run Dubframe on a folder again
+after adding photos to it.
+
 In `proposals.csv`, change `proposed_name` to pick another name. To leave a photo alone, delete its
 row or change `status` to `skipped`.
 

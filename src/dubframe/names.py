@@ -62,27 +62,47 @@ def build_stem(
     return "__".join(parts)
 
 
-def make_unique_name(
-    target_dir: Path,
-    stem: str,
-    suffix: str,
-    reserved: set[str],
-) -> str:
-    suffix_lower = suffix.lower()
-    candidate = f"{stem}{suffix_lower}"
-    counter = 2
-    while candidate.lower() in reserved or (target_dir / candidate).exists():
-        candidate = f"{stem}__{counter}{suffix_lower}"
-        counter += 1
-    reserved.add(candidate.lower())
-    return candidate
+def has_right_name(path: Path, stem: str) -> bool:
+    """Whether a photo is already called what it should be, with or without a number after it.
+
+    Capitals don't count, because Windows sees no difference and someone may have chosen them.
+    """
+    number = r"(__([2-9]|[1-9][0-9]+))?"
+    wanted = re.escape(stem.lower()) + number + re.escape(path.suffix.lower())
+    return re.fullmatch(wanted, path.name.lower()) is not None
 
 
-def seed_reserved_set(directory: Path) -> set[str]:
-    """Pre-populate reserved names from files already in the directory."""
-    reserved: set[str] = set()
-    if directory.is_dir():
-        for entry in directory.iterdir():
-            if entry.is_file():
-                reserved.add(entry.name.lower())
-    return reserved
+class NameBook:
+    """Hands out names, so that no two photos get the same one."""
+
+    def __init__(self, folder: Path, *, for_copies: bool = False):
+        self.for_copies = for_copies
+        self.taken = {p.name.lower() for p in folder.iterdir() if p.is_file()}
+        self.given: set[str] = set()
+
+    def choose(self, path: Path, stem: str) -> tuple[str, str]:
+        """The name for a photo, and its status."""
+        if not has_right_name(path, stem):
+            return self.make_unique(path, stem), "ready"
+        if not self.for_copies:
+            return path.name, "same-name"
+        # A copy is wanted of every photo, so this one is copied under the name it has. Photos
+        # from two subfolders can share a name, and only the first can keep it in one folder.
+        if path.name.lower() in self.given:
+            return self.make_unique(path, stem), "ready"
+        self.given.add(path.name.lower())
+        return path.name, "ready"
+
+    def make_unique(self, path: Path, stem: str) -> str:
+        suffix = path.suffix.lower()
+        name = f"{stem}{suffix}"
+        number = 2
+        while (
+            name.lower() in self.taken
+            or name.lower() in self.given
+            or path.with_name(name).exists()
+        ):
+            name = f"{stem}__{number}{suffix}"
+            number += 1
+        self.given.add(name.lower())
+        return name

@@ -414,11 +414,12 @@ def run(argv: list[str] | None = None) -> int:
         return 2
 
     ready = sum(1 for p in proposals if p.status == "ready")
+    right = sum(1 for p in proposals if p.status == "same-name")
     errors = sum(1 for p in proposals if p.status == "error")
     print(f"\nWrote preview: {args.csv}")
     if kept:
         print(f"Kept the CSV that was there, in case you had edited it: {kept}")
-    print(f"Ready: {ready} | Errors: {errors} | Total: {len(proposals)}")
+    print(f"Ready: {ready} | Already right: {right} | Errors: {errors} | Total: {len(proposals)}")
 
     if shutdown.requested:
         print("Stopped. No photo was changed, and finished captions are kept for the next run.")
@@ -436,5 +437,5 @@ def run(argv: list[str] | None = None) -> int:
         settings=settings_of(args),
     )
     verb = "Copied" if args.copy else "Renamed"
-    print(f"{verb}: {success} | Skipped: {skipped}")
+    print(f"{verb}: {success} | Skipped: {skipped - right}")
     return STOPPED if shutdown.requested else 0
