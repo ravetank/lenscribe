@@ -32,9 +32,12 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = [
+  "pillow>=10",
   "pytest>=8",
   "pytest-cov>=5",
-  "ruff>=0.5"
+  "python-slugify>=8",
+  "ruff>=0.5",
+  "tqdm>=4.66"
 ]
 
 [project.urls]
@@ -49,6 +52,8 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# tests/stubs holds stand-ins for PyTorch and the model, so no GPU or download is needed.
+pythonpath = [".", "tests/stubs"]
 addopts = "-q"
 
 [tool.ruff]
