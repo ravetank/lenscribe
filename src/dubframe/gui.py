@@ -17,8 +17,11 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import journal
+from .captions import OLD_FILE as OLD_CAPTIONS_FILE
+from .captions import default_path as default_captions_path
 from .checks import CheckedCsv, check_csv
 from .cli import parse_args
+from .folders import settings_folder
 from .proposals import CSV_ENCODING, CsvError
 from .proposals import CSV_FIELDS as BACKEND_CSV_COLUMNS
 
@@ -94,15 +97,6 @@ LIGHT = {
     "input": "#ffffff",
     "console": "#fafafa",
 }
-
-
-def settings_folder() -> Path:
-    """The user's own settings folder, so an upgrade or reinstall keeps the settings."""
-    if os.name == "nt":
-        base = os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming"
-        return Path(base) / "Dubframe"
-    base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    return Path(base) / "dubframe"
 
 
 def normalize_path(path_str: str) -> str:
@@ -633,7 +627,7 @@ class App(tk.Tk):
             "csv_path": tk.StringVar(value=str(cwd / "proposals.csv")),
             "apply_csv_path": tk.StringVar(value=""),
             "rename_log": tk.StringVar(value=str(cwd / "rename_log.json")),
-            "checkpoint": tk.StringVar(value=str(cwd / ".caption_checkpoint.json")),
+            "checkpoint": tk.StringVar(value=str(default_captions_path())),
             "output_dir": tk.StringVar(value=str(cwd / "renamed_output")),
             "log_file": tk.StringVar(value=""),
             "model": tk.StringVar(value=BACKEND_DEFAULT_MODEL),
@@ -912,9 +906,9 @@ class App(tk.Tk):
         self._path_row(
             parent,
             row,
-            "Checkpoint",
+            "Finished captions",
             "checkpoint",
-            filetypes=[("JSON", "*.json"), ("All files", "*.*")],
+            filetypes=[("Captions", "*.db"), ("All files", "*.*")],
             is_file=True,
             save=True,
         )
@@ -986,7 +980,7 @@ class App(tk.Tk):
         more_flags.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(6, 0))
         ttk.Checkbutton(
             more_flags,
-            text="Auto-derive CSV/checkpoint/log paths from input folder",
+            text="Auto-derive CSV/log paths from input folder",
             variable=self.vars["follow_input_paths"],
         ).grid(row=0, column=0, padx=(0, 12))
         ttk.Checkbutton(
@@ -1237,7 +1231,6 @@ class App(tk.Tk):
         input_dir = Path(self.vars["input_dir"].get().strip() or ".").expanduser()
         targets = {
             "csv_path": str(input_dir / "proposals.csv"),
-            "checkpoint": str(input_dir / ".caption_checkpoint.json"),
             "rename_log": str(input_dir / "rename_log.json"),
             "output_dir": str(input_dir / "renamed_output"),
         }
@@ -1963,6 +1956,8 @@ class App(tk.Tk):
             for name, value in data.items():
                 if name in self.vars:
                     self.vars[name].set(value)
+            if Path(self.vars["checkpoint"].get()).name == OLD_CAPTIONS_FILE:
+                self.vars["checkpoint"].set(str(default_captions_path()))
             self._apply_theme(self.vars["theme"].get())
             self._refresh_derived_paths(force=False)
         except Exception as exc:

@@ -82,6 +82,18 @@ The window lists the same problems and asks before it leaves rows out.
 A new preview never replaces a CSV you edited. The one that was there is kept beside it as
 `proposals.old-1.csv`. If you save the CSV from Excel, choose the type "CSV UTF-8".
 
+### Captions are kept
+
+Every finished caption is saved at once, so a stopped run carries on where it was. A photo keeps
+its caption when you rename or move it, even to another folder. It gets a new one when the picture
+itself changes, or when you change the model, the prompt or the image size. Identical photos are
+captioned once.
+
+The captions are in `%LOCALAPPDATA%\Dubframe\captions.db` on Windows and
+`~/.local/share/dubframe/captions.db` on Linux, or wherever `--checkpoint` says. The file holds
+captions, their settings and a fingerprint of each photo, but no names or pictures. Delete it to
+have everything captioned again.
+
 ### Undo
 
 Every run is written to `rename_log.db` before any photo changes, so undo works even if the app
@@ -106,8 +118,9 @@ Linux.
 | `python rename_by_content.py ...` | `dubframe ...`, with the same options |
 | `python qwen_renamer_tkinter_gui.py` | `dubframe gui` |
 
-The CSV and caption checkpoint keep their names and columns. The window reads your old
-settings the first time you start it from the folder that holds
+The CSV keeps its name and columns. Captions in an old `.caption_checkpoint.json` are set aside and
+not used, because they went by file name and could end up on the wrong photo. The window reads your
+old settings the first time you start it from the folder that holds
 `qwen_renamer_gui_config.json`.
 
 ## Working on it

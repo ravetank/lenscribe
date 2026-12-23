@@ -18,7 +18,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from . import __version__, shutdown
+from . import __version__, captions, shutdown
+from .captions import CaptionsError
 from .changes import execute_renames, undo_run
 from .checks import check_csv
 from .journal import JournalError
@@ -217,9 +218,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     g_misc.add_argument(
         "--checkpoint",
         type=Path,
-        default=Path(".caption_checkpoint.json"),
+        default=None,
         metavar="FILE",
-        help="Checkpoint file for resume (default: .caption_checkpoint.json).",
+        help="Where finished captions are kept, for every folder (default: "
+        f"{str(captions.default_path()).replace('%', '%%')}).",
     )
     g_misc.add_argument(
         "--rename-log",
@@ -340,7 +342,7 @@ def keep_output_printable() -> None:
 def main(argv: list[str] | None = None) -> int:
     try:
         return run(argv)
-    except (JournalError, CsvError) as exc:
+    except (JournalError, CsvError, CaptionsError) as exc:
         log.error("%s. No photo was changed.", exc)
         return 2
     except sqlite3.Error as exc:
@@ -387,6 +389,11 @@ def run(argv: list[str] | None = None) -> int:
     if not args.input.exists():
         log.error("Input path does not exist: %s", args.input)
         return 2
+
+    if args.checkpoint is None:
+        args.checkpoint = captions.default_path()
+        for folder in {Path.cwd(), args.input.absolute()}:
+            captions.set_aside_if_unusable(folder / captions.OLD_FILE)
 
     engine = load_engine()
     if engine is None:

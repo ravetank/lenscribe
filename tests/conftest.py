@@ -9,11 +9,15 @@ from dubframe import cli, shutdown
 
 
 @pytest.fixture(autouse=True)
-def _clean_state(monkeypatch):
+def _clean_state(monkeypatch, tmp_path_factory):
     """Undo what one run of the renamer leaves behind in the process."""
     if torch.__version__ != "stand-in":
         pytest.exit("The tests must load tests/stubs, not a real PyTorch.", returncode=3)
     transformers.reset()
+    # Keep the tests away from the real captions and settings of whoever runs them.
+    home = tmp_path_factory.mktemp("home")
+    for name in ("APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+        monkeypatch.setenv(name, str(home / name))
     monkeypatch.setattr(torch.cuda, "available", False)
     monkeypatch.setattr(shutdown, "requested", False)
     handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
