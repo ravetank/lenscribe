@@ -1,37 +1,56 @@
-"""The command line, and the promises the GUI makes about it."""
+"""The dubframe command, and the promises the window makes about it."""
 
-import ast
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import torch
 from helpers import known_fault
 
-import rename_by_content
+import dubframe
+from dubframe.cli import parse_args
 
-GUI = Path(__file__).parent.parent / "qwen_renamer_tkinter_gui.py"
-
-
-def gui_constant(name):
-    """Read a constant from the GUI file, which needs Tkinter to import."""
-    for node in ast.parse(GUI.read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.Assign) and node.targets[0].id == name:
-            return ast.literal_eval(node.value)
-    raise LookupError(name)
+GUI = Path(dubframe.__file__).with_name("gui.py")
 
 
-def test_gui_and_command_line_agree(capsys):
-    assert gui_constant("BACKEND_CSV_COLUMNS") == rename_by_content.CSV_FIELDS
-    assert gui_constant("BACKEND_DEFAULT_MODEL") == rename_by_content.DEFAULT_MODEL
-
+def test_window_uses_only_flags_the_command_knows(capsys):
     with pytest.raises(SystemExit):
-        rename_by_content.parse_args(["--help"])
-    help_text = capsys.readouterr().out
-    known = set(re.findall(r"--[a-z][a-z-]+", help_text))
+        parse_args(["--help"])
+    known = set(re.findall(r"--[a-z][a-z-]+", capsys.readouterr().out))
     used = set(re.findall(r'"(--[a-z][a-z-]+)"', GUI.read_text(encoding="utf-8")))
     assert used
     assert used <= known
+
+
+def test_installed_command_reports_its_version(work):
+    command = Path(sys.executable).with_name("dubframe")
+    result = subprocess.run([command, "--version"], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == f"dubframe {dubframe.__version__}"
+
+
+def test_output_survives_an_old_windows_code_page(work):
+    """A piped command on Windows writes in a code page that lacks many letters."""
+    missing = "missing \u5199\u771f.csv"
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    for options, code in ((["--help"], 0), (["--apply-csv", missing], 2)):
+        command = [sys.executable, "-m", "dubframe", *options]
+        result = subprocess.run(
+            command, capture_output=True, encoding="cp1252", env=env, timeout=60
+        )
+        assert result.returncode == code
+        assert "Traceback" not in result.stderr
+    assert r"\u5199" in result.stderr
+
+
+def test_window_takes_no_other_options(capsys):
+    with pytest.raises(SystemExit) as stopped:
+        parse_args(["gui", "--recursive"])
+    assert stopped.value.code == 2
+    assert "gui takes no other options" in capsys.readouterr().err
 
 
 def test_probe_without_a_graphics_card(run, capsys):

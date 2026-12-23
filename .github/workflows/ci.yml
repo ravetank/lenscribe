@@ -17,6 +17,9 @@ jobs:
     name: ${{ matrix.os }}, Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      # Test with the Python that uv downloads, because that is the one users get.
+      UV_PYTHON_PREFERENCE: only-managed
     strategy:
       fail-fast: false
       matrix:
@@ -45,4 +48,20 @@ jobs:
         run: uv run --no-sync ruff format --check .
 
       - name: Run tests
+        if: runner.os != 'Linux'
         run: uv run --no-sync pytest -ra
+
+      # Linux runners have no screen, so the window tests get a virtual one.
+      - name: Run tests with a virtual screen
+        if: runner.os == 'Linux'
+        run: xvfb-run -a uv run --no-sync pytest -ra
+
+      # Built and installed the way a user gets it, away from the source folder.
+      - name: Install the built package and start it
+        shell: bash
+        run: |
+          uv build --wheel --out-dir dist
+          uv tool install --python ${{ matrix.python-version }} dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$(uv tool dir --bin)/dubframe" --version
+          "$(uv tool dir --bin)/dubframe" --help

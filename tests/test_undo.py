@@ -11,12 +11,12 @@ from crash_during_apply import CRASHED
 from helpers import known_fault, make_image, snapshot
 
 TESTS = Path(__file__).parent
-ROOT = TESTS.parent
+SOURCE = TESTS.parent / "src"
 
 
-def python(*args, cwd, stubs=True):
-    """Run Python in a fresh process, with or without the stand-in AI libraries."""
-    paths = [str(ROOT), str(TESTS / "stubs")] if stubs else [str(ROOT)]
+def python(*args, cwd):
+    """Run Python in a fresh process, with the stand-in AI libraries."""
+    paths = [str(SOURCE), str(TESTS / "stubs")]
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(paths)}
     command = [sys.executable, *map(str, args)]
     return subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
@@ -143,27 +143,30 @@ def test_undo_can_be_finished_later(run, photos, work, three):
     assert run("--undo", log) == 0
 
 
-@known_fault(9, "even undo needs PyTorch installed")
-def test_undo_needs_no_ai_libraries(run, photos, work, three):
-    run("--input", photos, "--apply")
-
-    script = ROOT / "rename_by_content.py"
-    result = python("-c", NO_AI, script, "--undo", work / "rename_log.json", cwd=work)
-
-    assert "No module named 'torch'" not in result.stderr
-    assert snapshot(photos) == three
-
-
 # Hides the AI libraries even on a machine that has them.
 NO_AI = """
 import runpy, sys
 sys.modules["torch"] = sys.modules["transformers"] = None
-sys.argv = sys.argv[1:]
-try:
-    runpy.run_path(sys.argv[0], run_name="__main__")
-except ModuleNotFoundError as error:
-    sys.exit(f"No module named '{error.name}'")
+runpy.run_module("dubframe", run_name="__main__", alter_sys=True)
 """
+
+
+def test_undo_needs_no_ai_libraries(run, photos, work, three):
+    run("--input", photos, "--apply")
+
+    result = python("-c", NO_AI, "--undo", work / "rename_log.json", cwd=work)
+
+    assert result.returncode == 0, result.stderr
+    assert snapshot(photos) == three
+
+
+def test_captioning_without_the_ai_libraries_says_what_is_missing(photos, work, three):
+    result = python("-c", NO_AI, "--input", photos, "--apply", cwd=work)
+
+    assert result.returncode == 2
+    assert "Captioning needs torch, which is not installed" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert snapshot(photos) == three
 
 
 def test_undo_with_no_log_changes_nothing(run, photos, work, three):
