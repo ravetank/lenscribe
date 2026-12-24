@@ -1,7 +1,35 @@
 # The model test
 
-This chooses Dubframe's default model. No model becomes the default without it, and the rule for
-winning was fixed before any model was measured.
+This compares models on your own photos, to choose Dubframe's default model or one for yourself. The
+rule for winning was fixed before any model was measured.
+
+## How the default was chosen
+
+The default is Qwen3.5-9B 8-bit. The project's owner chose it on December 24, 2026, after the
+measured part of this test and without the blind part. So the numbers below are measured, but nobody
+has yet compared its names with the others' without knowing whose they were.
+
+This was with 99 photos on an RTX 3090 with 24 GB, and llama.cpp b12244 for all but the first. Faults
+are names that broke a rule, repeated or were missing.
+
+| Setup | Seconds per photo | Faults |
+| --- | --- | --- |
+| The old setup, Qwen3-VL-8B 4-bit in PyTorch | 1.88 | 1 |
+| **Qwen3.5-9B 8-bit** | 2.03 | 2 |
+| Qwen3.5-9B 4-bit | 2.04 | 2 |
+| Qwen3-VL-8B 4-bit | 2.29 | 3 |
+| Qwen3.8-27B 4-bit | 3.29 | 3 |
+| Qwen3.5-4B 4-bit | 0.96 | 6 |
+| Qwen3.5-4B 4-bit on a GTX 1070 with 8 GB | 8.63 | 8 |
+| Qwen3.5-2B 4-bit without a graphics card, 20 photos | 146.67 | 0 |
+
+By these numbers it is slightly slower than the old setup and had one more fault. A difference of one
+or two faults in 99 photos says little. The 4B lost at least one good name to a fault in Dubframe,
+which doesn't read words joined by hyphens.
+
+You can use another model for any run.
+
+## What it does with your photos
 
 Everything stays on your computer. The photos are only read. Their contents are checked before and
 after every measurement, and nothing is written in their folder. The results go to
@@ -89,9 +117,9 @@ and loses.
 uv run --no-sync python tools/compare_models.py report
 ```
 
-A challenger with more plain wrong names than today's setup is out. Otherwise it wins when it is
+The report compares the challengers with the old setup, which it calls today's. A challenger with more plain wrong names than today's setup is out. Otherwise it wins when it is
 preferred for at least 60 of 100 photos, with ties split. When it is preferred for more than 40 but
-fewer than 60, it wins only if it needs at least 25% less time for each photo. If nobody wins,
-Qwen3-VL-8B stays. If both win, the one that is preferred more often does.
+fewer than 60, it wins only if it needs at least 25% less time for each photo. If both win, the one
+that is preferred more often does.
 
 The report holds no photo's name, no caption and no folder, so it can be saved in this repository.

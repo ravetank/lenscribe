@@ -13,6 +13,7 @@ import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 import transformers  # the stand-in in tests/stubs, for its list of captions
 from PIL import Image
@@ -33,6 +34,8 @@ class StandInServer:
     def reset(self):
         self.model_path = DEFAULT_MODEL
         self.model_size = 9_000_000_000
+        # Names of models, for a llama.cpp that holds several and loads the one a request names.
+        self.offers = []
         self.key = None
         self.vision = True
         self.slots = 4
@@ -64,7 +67,7 @@ class StandInServer:
         return wrapper.get("schema")
 
     def chat(self, body):
-        if body.get("model"):
+        if body.get("model") and not self.offers:
             self.model_path = f"/models/{body['model']}"
         picture, question = body["messages"][0]["content"]
         data = re.fullmatch(r"data:image/\w+;base64,(.*)", picture["image_url"]["url"]).group(1)
@@ -98,6 +101,11 @@ class StandInServer:
                     return self.error(503, "Loading model") if loading else self.reply({})
                 if not self.allowed():
                     return None
+                named = parse_qs(self.path.partition("?")[2]).get("model", [""])[0]
+                if page == "/props" and server.offers and not named:
+                    return self.reply({"role": "router", "model_path": "none"})
+                if page == "/props" and server.offers and not self.is_offered(named):
+                    return None
                 if page == "/props" and server.has_props:
                     return self.reply(
                         {
@@ -107,6 +115,17 @@ class StandInServer:
                         }
                     )
                 if page == "/v1/models":
+                    if server.offers:
+                        models = [
+                            {
+                                "id": name,
+                                "status": {
+                                    "value": "loaded" if name in server.model_path else "unloaded"
+                                },
+                            }
+                            for name in server.offers
+                        ]
+                        return self.reply({"object": "list", "data": models})
                     model = {"id": server.model_path}
                     if server.kind == "llama.cpp":
                         model["meta"] = {"size": server.model_size}
@@ -121,6 +140,8 @@ class StandInServer:
                 if not self.allowed():
                     return None
                 assert self.path == "/v1/chat/completions"
+                if server.offers and not self.is_offered(body.get("model")):
+                    return None
                 with server.lock:
                     server.requests.append((dict(self.headers), body))
                     server.busy += 1
@@ -150,6 +171,13 @@ class StandInServer:
                 finally:
                     with server.lock:
                         server.busy -= 1
+
+            def is_offered(self, name):
+                if name in server.offers:
+                    server.model_path = f"/models/{name}/{name}.gguf"
+                    return True
+                self.error(400, f"model '{name}' not found" if name else "model name is missing")
+                return False
 
             def allowed(self):
                 if server.key and self.headers.get("Authorization") != f"Bearer {server.key}":

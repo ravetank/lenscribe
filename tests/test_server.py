@@ -14,13 +14,14 @@ from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
+import torch
 import transformers
 from helpers import make_image, read_rows, snapshot
 from stand_in_server import StandInServer
 
 from dubframe import shutdown
 from dubframe.captions import Captions
-from dubframe.engine import EngineError
+from dubframe.engine import EngineError, is_default_model
 from dubframe.folders import data_folder
 from dubframe.pipeline import Captioner, PreparedPhoto
 from dubframe.server_engine import Address, error_text
@@ -571,3 +572,121 @@ def test_probe_tells_whether_captions_will_work(run, server, capsys, kind):
 )
 def test_error_messages_are_found_in_every_wrapping(text, message):
     assert error_text(text) == message
+
+
+# ── The default model ────────────────────────────────────────────────────────
+
+SEVERAL = ["Qwen3.5-4B-Q4_K_M", "Qwen3.5-9B-Q4_K_M", "Qwen3.5-9B-Q8_0", "Other-9B-Q8_0"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Qwen3.5-9B-Q8_0.gguf",
+        "Qwen3.5-9B-Q8_0",
+        "D:\\models\\Qwen3.5-9B-Q8_0.gguf",
+        "/models/9B/Qwen3.5-9B-UD-Q8_K_XL.gguf",
+        "unsloth/Qwen3.5-9B-GGUF:Q8_0",
+        "Qwen3.5-9B-exl3-8.0bpw",
+        "qwen3.5-9b-8bit",
+    ],
+)
+def test_names_of_the_default_model(name):
+    assert is_default_model(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Qwen3.5-9B-Q4_K_M.gguf",
+        "Qwen3.5-9B",
+        "Qwen3.5-4B-Q8_0.gguf",
+        "Qwen3.8-9B-Q8_0.gguf",
+        "Qwen3.5-9B-Some-Finetune-Q8_0.gguf",
+        "My-Qwen3.5-9B-Q8_0.gguf",
+        "Qwen3x5-9B-Q8_0.gguf",
+        "Qwen3.5-9B-exl3-4.8bpw",
+        "unknown",
+    ],
+)
+def test_names_of_other_models(name):
+    assert not is_default_model(name)
+
+
+def test_nothing_is_said_when_the_server_has_the_default_model(run, photos, server, caplog, capsys):
+    server.model_path = "/models/Qwen3.5-9B-Q8_0.gguf"
+    make_image(photos / "a.png")
+    assert run("--input", photos) == 0
+    assert "No model was named" not in caplog.text
+    assert "model" not in server.requests[-1][1], "a server with one model needs no name"
+    assert run("--probe") == 0
+    assert "Qwen3.5-9B-Q8_0.gguf (Dubframe's default)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kind", ["llama.cpp", "tabbyapi"])
+def test_another_loaded_model_is_used_and_named(run, photos, server, caplog, capsys, kind):
+    server.kind = kind
+    server.model_path = "/models/Qwen3.5-9B-Q4_K_M.gguf"
+    make_image(photos / "a.png")
+    assert run("--input", photos) == 0
+    assert "this run uses the one the server has loaded: Qwen3.5-9B-Q4_K_M.gguf" in caplog.text
+    assert "default is Qwen3.5-9B 8-bit" in caplog.text
+    run("--probe")
+    assert "(Dubframe's default)" not in capsys.readouterr().out
+
+
+def test_naming_the_model_needs_no_reminder(run, photos, server, caplog):
+    make_image(photos / "a.png")
+    assert run("--input", photos, "--model", "Qwen3.5-4B-Q4_K_M.gguf") == 0
+    assert "No model was named" not in caplog.text
+    assert "You asked for" not in caplog.text
+
+
+def test_a_server_with_several_models_gets_asked_for_the_default(run, photos, server, caplog):
+    server.offers = SEVERAL
+    server.model_path = "/models/Other-9B-Q8_0/Other-9B-Q8_0.gguf"
+    make_image(photos / "a.png")
+    assert run("--input", photos) == 0
+    assert {body["model"] for _, body in server.requests} == {"Qwen3.5-9B-Q8_0"}
+    assert "No model was named" not in caplog.text
+    assert "You asked for" not in caplog.text
+
+
+def test_a_loaded_copy_of_the_default_is_preferred(run, photos, server):
+    server.offers = ["Qwen3.5-9B-Q8_0", "Qwen3.5-9B-UD-Q8_K_XL"]
+    server.model_path = "/models/Qwen3.5-9B-UD-Q8_K_XL/Qwen3.5-9B-UD-Q8_K_XL.gguf"
+    make_image(photos / "a.png")
+    assert run("--input", photos) == 0
+    assert {body["model"] for _, body in server.requests} == {"Qwen3.5-9B-UD-Q8_K_XL"}
+
+
+def test_each_run_can_use_another_model(run, photos, server, caplog):
+    server.offers = SEVERAL
+    make_image(photos / "a.png")
+    for name in (SEVERAL[0], SEVERAL[3], SEVERAL[0]):
+        server.requests.clear()
+        assert run("--input", photos, "--model", name) == 0
+        assert {body["model"] for _, body in server.requests} == {name}
+    server.requests.clear()
+    assert run("--input", photos) == 0
+    assert {body["model"] for _, body in server.requests} == {"Qwen3.5-9B-Q8_0"}
+    assert "You asked for" not in caplog.text
+
+
+def test_several_models_without_the_default_stop_the_run(run, photos, work, server, caplog):
+    server.offers = ["Qwen3.5-4B-Q4_K_M", "Other-9B-Q8_0"]
+    make_image(photos / "a.png")
+    assert run("--input", photos) == 2
+    assert "Name one with --model. It has: Qwen3.5-4B-Q4_K_M, Other-9B-Q8_0" in caplog.text
+    assert server.requests == [], "nothing was loaded by guessing"
+    assert not (work / "proposals.csv").exists()
+
+
+def test_pytorch_says_that_it_has_its_own_default(run, photos, caplog, monkeypatch):
+    monkeypatch.setattr(torch.cuda, "available", True)
+    make_image(photos / "a.png")
+    assert run("--input", photos, "--engine", "transformers") == 0
+    assert "PyTorch uses Qwen/Qwen3-VL-8B-Instruct" in caplog.text
+    caplog.clear()
+    run("--input", photos, "--engine", "transformers", "--model", "Qwen/Qwen3-VL-4B-Instruct")
+    assert "No model was named" not in caplog.text

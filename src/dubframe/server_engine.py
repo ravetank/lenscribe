@@ -24,7 +24,13 @@ from urllib.parse import quote, urlsplit
 from PIL import Image
 
 from . import shutdown
-from .engine import EngineError, PhotoError, strip_thinking_tokens
+from .engine import (
+    DEFAULT_MODEL,
+    EngineError,
+    PhotoError,
+    is_default_model,
+    strip_thinking_tokens,
+)
 from .server_process import ServerProcess
 
 log = logging.getLogger(__name__)
@@ -202,7 +208,11 @@ class ServerEngine:
         return True
 
     def _check(self, at_once: int | None) -> None:
+        named = bool(self.asked_model)
         about = self._about()
+        if about.get("role") == "router" and not named:
+            self.asked_model = self._default_on_offer()
+            about = self._about()
         if about.get("modalities", {}).get("vision") is False:
             raise EngineError(
                 f"The model at {self.address.shown} was loaded without vision, so it can't see "
@@ -215,9 +225,18 @@ class ServerEngine:
         about = self._about()  # again, because asking for a model by name can load another one
         path = str(about.get("model_path") or reply.get("model") or "unknown")
         self.model = re.split(r"[/\\]", path.rstrip("/\\"))[-1]
-        if self.asked_model and self.asked_model not in (path, self.model, reply.get("model")):
+        known_as = {str(n).removesuffix(".gguf") for n in (path, self.model, reply.get("model"))}
+        if named and self.asked_model.removesuffix(".gguf") not in known_as:
             log.warning(
                 "You asked for %s, but the server is using %s", self.asked_model, self.model
+            )
+        self.is_default = is_default_model(self.model)
+        if not named and not self.is_default:
+            log.warning(
+                "No model was named, so this run uses the one the server has loaded: %s. "
+                "Dubframe's default is %s. Load that in the server to use it",
+                self.model,
+                DEFAULT_MODEL,
             )
         slots = about.get("total_slots")
         slots = slots if isinstance(slots, int) and slots > 0 else 1
@@ -247,6 +266,34 @@ class ServerEngine:
         except ServerGone as exc:
             raise self._gone(exc) from exc
         return about if isinstance(about, dict) else {}
+
+    def _default_on_offer(self) -> str:
+        """The default model's name on a llama.cpp that holds several and loads the one asked for.
+
+        Such a server refuses a request that names no model.
+        """
+        try:
+            offered = [
+                (str(model["id"]), (model.get("status") or {}).get("value") == "loaded")
+                for model in self._send("GET", "/v1/models", seconds=30)["data"]
+            ]
+        except Refused as exc:
+            if exc.status in (401, 403):
+                raise EngineError(self._key_problem()) from exc
+            raise EngineError(f"The server wouldn't list its models ({exc})") from exc
+        except (ServerGone, TimeoutError) as exc:
+            raise self._gone(exc) from exc
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise EngineError("The server's list of models can't be read") from exc
+        ours = [(name, loaded) for name, loaded in offered if is_default_model(name)]
+        if not ours:
+            names = ", ".join(name for name, _ in offered) or "none"
+            raise EngineError(
+                f"The server at {self.address.shown} holds several models, but not Dubframe's "
+                f"default, {DEFAULT_MODEL}. Name one with --model. It has: {names}"
+            )
+        # One that is loaded already saves the wait.
+        return next((name for name, loaded in ours if loaded), ours[0][0])
 
     def _model_size(self) -> int | None:
         """Tells two files with one name apart. Only llama.cpp says it."""
@@ -463,7 +510,7 @@ class ServerEngine:
     def report(self) -> list[tuple[str, str]]:
         return [
             ("Server", self.address.shown + (" (started by Dubframe)" if self._process else "")),
-            ("Model", self.model),
+            ("Model", self.model + (" (Dubframe's default)" if self.is_default else "")),
             ("JSON rule", "followed"),
             ("Test picture", f"{self.test_colour} (it is green), in {self.test_seconds:.1f} s"),
             ("Photos at once", str(self.at_once)),

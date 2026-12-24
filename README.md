@@ -26,11 +26,17 @@ uv run --no-sync dubframe --version
 Dubframe itself holds no model. It asks a model server on your own computer, so it needs no PyTorch
 and no particular graphics card. Use a server you already run, or set one up:
 
-**llama.cpp.** Start it with a vision model and that model's `mmproj` file:
+**llama.cpp.** The default model is Qwen3.5-9B 8-bit. Download `Qwen3.5-9B-Q8_0.gguf` and
+`mmproj-F16.gguf`, 10.4 GB together, from
+[unsloth/Qwen3.5-9B-GGUF](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF), and start it:
 
 ```bash
-llama-server -m model.gguf --mmproj mmproj.gguf -c 16384 -ngl 99
+llama-server -m Qwen3.5-9B-Q8_0.gguf --mmproj mmproj-F16.gguf -c 16384 -ngl 99
 ```
+
+Any other vision model works too, with its own `mmproj` file.
+[How the default was chosen](docs/model-test.md) lists the ones that were measured, and what ran on
+a smaller card.
 
 It listens on `http://127.0.0.1:8080`, where Dubframe looks by default.
 
@@ -46,6 +52,11 @@ uv run --no-sync dubframe --probe
 
 This sends a small test picture, and tells you which model answered and whether it keeps to the
 answer format that Dubframe relies on. Every run makes the same check before the first photo.
+
+**Another model for a run.** Load it in the server first, and name it with `--model` or in the
+window's Model box. If you name none and the server has another model loaded, Dubframe uses that one
+and tells you. When you start llama.cpp without a model, but with `--models-dir` or
+`--models-preset`, it holds several and loads the one you name, or the default.
 
 ## Use
 

@@ -27,6 +27,19 @@ Dubframe is one package, `src/dubframe`, with one command, `dubframe`.
 A run goes scan, caption, propose, write the CSV, and stops there. Applying the CSV and undoing
 are separate runs, and neither needs a model.
 
+## Which model is used
+
+`engine.py` has the name of the default model and recognizes it by its file or folder name.
+
+- A server with one model loaded uses that one, whatever a request says. So the engine doesn't
+  assume: it asks the server what is loaded, and warns when no model was named and it isn't the
+  default. It never makes TabbyAPI load a model, because that would unload one that another program
+  may be using.
+- A llama.cpp that holds several models refuses a request without a name. So the engine finds the
+  default in its list and asks for that, or stops when it isn't there.
+- The PyTorch engine keeps Qwen3-VL-8B, the model of the first scripts, and says so. The default was
+  measured with a server, never with PyTorch.
+
 ## How a model server is used
 
 TabbyAPI and llama.cpp both answer `/v1/chat/completions` in the OpenAI format, so one request

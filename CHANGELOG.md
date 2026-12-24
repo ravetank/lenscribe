@@ -25,7 +25,11 @@ All notable changes to this project will be documented in this file.
 - Captions come from a model server on this computer, such as TabbyAPI or llama.cpp, instead of a
   model loaded with PyTorch. `--server` gives its address. The old way is still there as
   `--engine transformers`, and `--quant` and `--gpu` only go with it.
-- `--model` is the model the server has loaded, unless you name one.
+- The default model is Qwen3.5-9B 8-bit instead of Qwen3-VL-8B. It was chosen after a measured test
+  on 99 photos, without the blind comparison. [docs/model-test.md](docs/model-test.md) has the numbers.
+- When you name no model and the server has another one loaded, Dubframe uses that one and says so. A
+  llama.cpp that holds several models is asked for the default one. `--model` still picks any other
+  for a run.
 - `--max-new-tokens` is 128 by default instead of 32.
 - Finished captions belong to the contents of a photo and the settings that made them, and are kept
   in one file for every folder. Captions from earlier versions are set aside.
@@ -44,7 +48,7 @@ All notable changes to this project will be documented in this file.
 - `--skip-bad-rows` applies the rows of a CSV that can be done and lists the others. The window
   offers the same.
 - Names can be passed from photo to photo in one CSV, in any row order.
-- A blind test on your own photos, `tools/compare_models.py`, to choose the default model.
+- A blind test on your own photos, `tools/compare_models.py`, to compare models.
 - `--apply-csv` can go with `--copy`, to copy from an edited CSV. The window offered this, but the
   command refused it. Photos that already have the right name are copied too.
 

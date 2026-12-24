@@ -1,4 +1,4 @@
-"""Compare vision models on your own photos, to choose Dubframe's default model.
+"""Compare vision models on your own photos, as was done for Dubframe's default.
 
 docs/model-test.md says how. Everything stays on this computer. The photos are only read.
 """
@@ -573,9 +573,9 @@ def report(results: Path) -> str:
     winners = sorted((s for s in scores if s.won), key=lambda s: (-s.preferred, s.wrong, -s.faster))
     lines.append("")
     lines.append(
-        f"**New default: {ENTRANTS[winners[0].challenger].label}.**"
+        f"**The winner: {ENTRANTS[winners[0].challenger].label}.**"
         if winners
-        else "**No challenger won, so Qwen3-VL-8B stays the default.**"
+        else "**No challenger won against today's setup.**"
     )
     return "\n".join(lines)
 

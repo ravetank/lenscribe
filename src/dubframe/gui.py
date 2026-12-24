@@ -22,6 +22,7 @@ from .captions import OLD_FILE as OLD_CAPTIONS_FILE
 from .captions import default_path as default_captions_path
 from .checks import CheckedCsv, check_csv, place
 from .cli import DEFAULT_GPU, DEFAULT_QUANT, parse_args
+from .engine import DEFAULT_MODEL
 from .folders import settings_folder
 from .proposals import CSV_ENCODING, CsvError, read_csv, replace_file
 from .proposals import CSV_FIELDS as BACKEND_CSV_COLUMNS
@@ -1028,7 +1029,7 @@ class App(tk.Tk):
         self._entry_row(parent, row, "Command to start the server", "start_server")
         row += 1
 
-        self._entry_row(parent, row, "Model (blank: the default)", "model")
+        self._entry_row(parent, row, f"Model (blank: {DEFAULT_MODEL})", "model")
         row += 1
 
         ttk.Label(parent, text="Quantization (PyTorch)").grid(

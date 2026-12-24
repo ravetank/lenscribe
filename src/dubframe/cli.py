@@ -23,7 +23,7 @@ from . import __version__, captions, shutdown
 from .captions import Captions, CaptionsError
 from .changes import execute_renames, undo_run
 from .checks import check_csv
-from .engine import PROMPT, EngineError
+from .engine import DEFAULT_MODEL, PROMPT, EngineError
 from .journal import JournalError
 from .names import NameBook
 from .pipeline import find_photos, propose_names
@@ -107,8 +107,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--model",
         default=None,
         metavar="ID",
-        help="Model to use (default: the one the server has loaded, or Qwen3-VL-8B-Instruct with "
-        "--engine transformers).",
+        help=f"Model to use for this run (default: {DEFAULT_MODEL}). A server that holds one model "
+        "uses the one it has loaded, and Dubframe says so when that is another one. With "
+        "--engine transformers the default is Qwen3-VL-8B-Instruct.",
     )
     g_model.add_argument(
         "--max-new-tokens",
@@ -407,6 +408,13 @@ def open_engine(args: argparse.Namespace):
     }
     if args.engine == "transformers":
         library = load_transformers()
+        if not args.model:
+            log.warning(
+                "No model was named, so PyTorch uses %s, as earlier versions did. Dubframe's "
+                "default, %s, was measured with a model server and not with PyTorch",
+                library.DEFAULT_MODEL,
+                DEFAULT_MODEL,
+            )
         return library.TransformersEngine(
             model=args.model or library.DEFAULT_MODEL,
             quant=args.quant or DEFAULT_QUANT,

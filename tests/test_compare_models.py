@@ -366,7 +366,7 @@ def test_the_report_names_the_winner_and_no_photo(results):
 
     text = cm.report(results)
     assert "It wins on speed, with quality a draw" in text
-    assert f"New default: {cm.ENTRANTS[CHALLENGERS[2]].label}" in text, "quality goes first"
+    assert f"The winner: {cm.ENTRANTS[CHALLENGERS[2]].label}" in text, "quality goes first"
     for private in ("secret", "party", "other-", str(results)):
         assert private not in text
 
@@ -374,7 +374,7 @@ def test_the_report_names_the_winner_and_no_photo(results):
 def test_nobody_wins_a_draw(results):
     s = judged(results, lambda *_: ("tie", set()), ["a-b"] * 4, ["c-d"] * 4)
     assert not s.won
-    assert "Qwen3-VL-8B stays the default" in cm.report(results)
+    assert "No challenger won" in cm.report(results)
 
 
 def test_an_answer_cut_short_is_asked_again(results):
@@ -495,7 +495,7 @@ def test_the_whole_test_from_the_command_line(measure, photos, results, monkeypa
         assert measure(entrant) == 0
     # The stand-in models all say the same, so there is nothing to ask.
     assert cm.main(["judge", "--results", str(results), "--no-browser"]) == 0
-    assert "Qwen3-VL-8B stays the default" in capsys.readouterr().out
+    assert "No challenger won" in capsys.readouterr().out
     assert cm.main(["report", "--results", str(results)]) == 0
     assert snapshot(photos) == before
 
