@@ -21,10 +21,10 @@ from . import journal, shutdown
 from .captions import OLD_FILE as OLD_CAPTIONS_FILE
 from .captions import default_path as default_captions_path
 from .checks import CheckedCsv, check_csv, place
-from .cli import DEFAULT_GPU, DEFAULT_QUANT, parse_args
-from .engine import DEFAULT_MODEL
+from .cli import DEFAULT_GPU, DEFAULT_QUANT, MODEL_IN_USE, parse_args
+from .engine import DEFAULT_MODEL, EngineError
 from .folders import settings_folder
-from .model_server import DEFAULT_SERVER, KEY_VARIABLE
+from .model_server import DEFAULT_SERVER, KEY_VARIABLE, Listing, ModelServer, look_up
 from .proposals import CSV_ENCODING, CsvError, read_csv, replace_file
 from .proposals import CSV_FIELDS as BACKEND_CSV_COLUMNS
 
@@ -50,6 +50,11 @@ COMMAND = [sys.executable, "-P", "-X", "utf8", "-m", "dubframe"]
 
 # A question box can't scroll, so the rest of a long list only goes in the console.
 MOST_PROBLEMS_SHOWN = 10
+
+# How long to wait for the list of models while a server is still loading one.
+LOOK_UP_SECONDS = 60
+
+WHEEL = ("<MouseWheel>", "<Button-4>", "<Button-5>")  # Windows, then up and down on Linux
 
 _DEFAULTS = parse_args([])
 BACKEND_DEFAULT_QUANT = DEFAULT_QUANT
@@ -194,9 +199,8 @@ class ScrollFrame(ttk.Frame):
         self.item = self.canvas.create_window(0, 0, anchor="nw", window=self.page)
         for widget in (self.canvas, self.page):
             widget.bind("<Configure>", self._fit)
-        self.bind_all("<MouseWheel>", self._wheel, add="+")
-        self.bind_all("<Button-4>", self._wheel, add="+")
-        self.bind_all("<Button-5>", self._wheel, add="+")
+        for turn in WHEEL:
+            self.bind_all(turn, self._wheel, add="+")
 
     def _fit(self, _event) -> None:
         self.canvas.itemconfigure(self.item, width=self.canvas.winfo_width())
@@ -210,8 +214,21 @@ class ScrollFrame(ttk.Frame):
     def is_cut_off(self) -> bool:
         return self.page.winfo_reqheight() > self.canvas.winfo_height()
 
+    def keep_value(self, box: ttk.Combobox) -> None:
+        """Scroll the page when the wheel turns over this box. Tk would change what it holds."""
+
+        def scroll(event) -> str:
+            self._wheel(event)
+            return "break"
+
+        for turn in WHEEL:
+            box.bind(turn, scroll)
+
     def _wheel(self, event) -> None:
-        over = self.winfo_containing(event.x_root, event.y_root)
+        try:
+            over = self.winfo_containing(event.x_root, event.y_root)
+        except KeyError:  # over the open list of a combobox, which Tkinter doesn't know
+            return
         if over is None or not str(over).startswith(str(self)) or not self.is_cut_off():
             return
         up = event.num == 4 or event.delta > 0
@@ -648,7 +665,8 @@ class App(tk.Tk):
 
         self.proc: subprocess.Popen[str] | None = None
         self.worker: threading.Thread | None = None
-        self.output_queue: queue.Queue[tuple[str, str]] = queue.Queue()
+        self.output_queue: queue.Queue[tuple[str, str | Listing | EngineError]] = queue.Queue()
+        self.last_launch: tuple[list[str], str] = ([], "")
         self.csv_rows: list[dict[str, str]] = []
         self.filtered_indices: list[int] = []
         self.selected_index: int | None = None
@@ -779,6 +797,7 @@ class App(tk.Tk):
             "TCombobox",
             fieldbackground=palette["input"],
             foreground=palette["fg"],
+            insertcolor=palette["fg"],
             bordercolor=palette["border"],
             arrowsize=14,
         )
@@ -831,6 +850,15 @@ class App(tk.Tk):
         )
         self.style.configure("Status.TLabel", background=palette["bg"], foreground=palette["muted"])
 
+        for combobox in self._comboboxes(self):
+            # The list that drops down is no ttk widget, so the style above never reaches it.
+            drop_down = self.tk.eval(f"ttk::combobox::PopdownWindow {combobox}")
+            self.tk.call(
+                f"{drop_down}.f.l",
+                "configure",
+                *("-background", palette["input"], "-foreground", palette["fg"]),
+                *("-selectbackground", palette["accent"], "-selectforeground", palette["fg"]),
+            )
         if hasattr(self, "console"):
             self.console.configure_theme(palette)
         if hasattr(self, "main_tab"):
@@ -849,6 +877,10 @@ class App(tk.Tk):
                 selectbackground=palette["accent"],
                 selectforeground=palette["fg"],
             )
+
+    def _comboboxes(self, inside: tk.Misc) -> list[ttk.Combobox]:
+        found = [inside] if isinstance(inside, ttk.Combobox) else []
+        return found + [box for child in inside.winfo_children() for box in self._comboboxes(child)]
 
     def _build_ui(self) -> None:
         self.grid_columnconfigure(0, weight=1)
@@ -1029,7 +1061,13 @@ class App(tk.Tk):
         self._entry_row(parent, row, "Command to start the server", "start_server")
         row += 1
 
-        self._entry_row(parent, row, f"Model (blank: {DEFAULT_MODEL})", "model")
+        ttk.Label(parent, text=f"Model (blank: {DEFAULT_MODEL})").grid(
+            row=row, column=0, sticky="w", pady=4, padx=(0, 12)
+        )
+        self.model_box = ttk.Combobox(parent, textvariable=self.vars["model"])
+        self.model_box.grid(row=row, column=1, sticky="ew", pady=4)
+        self.btn_models = ttk.Button(parent, text="Find models", command=self.find_models)
+        self.btn_models.grid(row=row, column=2, sticky="e", padx=(8, 0), pady=4)
         row += 1
 
         ttk.Label(parent, text="Quantization (PyTorch)").grid(
@@ -1095,6 +1133,8 @@ class App(tk.Tk):
             values=["0", "1", "2"],
         )
         verbosity.grid(row=0, column=3, sticky="w")
+        for box in (self.model_box, verbosity):
+            self.main_tab.keep_value(box)
 
     def _build_review_tab(self, parent: ttk.Frame) -> None:
         parent.grid_columnconfigure(0, weight=1)
@@ -1267,6 +1307,7 @@ class App(tk.Tk):
             "Practical notes\n\n"
             "• A model server, such as TabbyAPI or llama.cpp, needs a vision model.\n"
             "• Probe checks that the server answers and can see pictures.\n"
+            "• Find models lists what the server has. Each run can use another one.\n"
             "• Prefetch reads photos ahead while the model is busy.\n"
             "• If VRAM gets tight, reduce max pixels before anything else.\n"
             "• Slugify selected caption uses python-slugify when available "
@@ -1490,6 +1531,7 @@ class App(tk.Tk):
             messagebox.showwarning("Busy", "Another command is already running.")
             return
 
+        self.last_launch = (args, status)
         self.edits_at_launch = self.edits
         self.run_writes_csv = "--input" in args
         self.save_config()
@@ -1560,6 +1602,8 @@ class App(tk.Tk):
                 tag, payload = self.output_queue.get_nowait()
                 if tag == "done":
                     done_code = int(payload)
+                elif tag == "models":
+                    self._show_models(payload)
                 else:
                     events.append((tag, payload))
         except queue.Empty:
@@ -1576,7 +1620,76 @@ class App(tk.Tk):
 
         self.after(90, self._drain_output_queue)
 
+    def find_models(self) -> None:
+        """Fill the model box with what the server has. Nothing is loaded."""
+        if self.vars["engine"].get() != "server":
+            self.status_bar_var.set(
+                "PyTorch has no list. Type the name of a model on Hugging Face, or leave it blank"
+            )
+            return
+        try:
+            server = ModelServer(
+                self.vars["server"].get().strip() or DEFAULT_SERVER,
+                allow_remote=self.vars["allow_remote_server"].get(),
+                key=self.server_key.get().strip() or None,
+            )
+        except EngineError as exc:
+            self._show_models(exc)
+            return
+        self.btn_models.configure(state="disabled")
+        self.status_bar_var.set(f"Asking {server.address.shown} for its models")
+
+        def look() -> None:
+            try:
+                found = look_up(server, patience=LOOK_UP_SECONDS)
+            except EngineError as exc:
+                found = exc
+            except Exception as exc:
+                found = EngineError(f"The server's models can't be read ({exc})")
+            self.output_queue.put(("models", found))
+
+        threading.Thread(target=look, daemon=True).start()
+
+    def _show_models(self, found: Listing | EngineError) -> None:
+        self.btn_models.configure(state="normal")
+        if isinstance(found, EngineError):
+            self.model_box.configure(values=[])
+            self.status_bar_var.set("The server's models weren't found. The console says why")
+            self.append_system_log(f"{found}.\n")
+            return
+        names = [offer.name for offer in found.offers if offer.sees is not False]
+        self.model_box.configure(values=names)
+        lines = [f"{len(names)} of the server's models can be used:"] + [f"  {n}" for n in names]
+        if hidden := [offer.name for offer in found.offers if offer.sees is False]:
+            lines.append(f"Left out, because they can't see photos: {', '.join(hidden)}")
+        if found.loaded:
+            lines.append(f"Loaded now: {found.loaded.name}")
+        if found.note:
+            lines.append(f"{found.note}.")
+        self.append_system_log("\n".join(lines) + "\n")
+        self.status_bar_var.set(
+            f"Pick a model from the list, or leave it blank. Found: {len(names)}"
+        )
+
+    def ask_to_replace_the_model(self) -> None:
+        """Run the last command again with leave to unload the model that is in the way."""
+        args, status = self.last_launch
+        if messagebox.askyesno(
+            "Another model is loaded",
+            "The server has another model loaded, which another program may be using. The "
+            "console says which one.\n\n"
+            f"Unload it and load {self.model_of(args)} instead?",
+        ):
+            self.launch_command([*args, "--replace-model"], status)
+
+    @staticmethod
+    def model_of(args: list[str]) -> str:
+        return args[args.index("--model") + 1] if "--model" in args else DEFAULT_MODEL
+
     def _after_process_done(self, rc: int) -> None:
+        if rc == MODEL_IN_USE:
+            self.ask_to_replace_the_model()
+            return
         if rc != 0 or not self.run_writes_csv:
             return
         self.keep_typed_name()

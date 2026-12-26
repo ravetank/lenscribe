@@ -96,7 +96,8 @@ def test_replaced_photo_is_captioned_again(run, photos, work):
     ],
     ids=lambda option: option[0],
 )
-def test_a_new_setting_means_new_captions(run, photos, option):
+def test_a_new_setting_means_new_captions(run, photos, server, option):
+    server.offers = ["Qwen3.5-9B-Q8_0", "another/model"]
     make_image(photos / "a.png")
     run("--input", photos)
 

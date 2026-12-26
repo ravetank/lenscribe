@@ -253,6 +253,131 @@ def test_stop_ends_a_slow_run_and_keeps_what_is_done(window, photos, server):
     assert 1 <= len(read_rows(photos / "proposals.csv")) < 40
 
 
+# ── Another model ────────────────────────────────────────────────────────────
+
+
+def found(window):
+    """Wait until the model list has arrived. Returns the names in it."""
+    deadline = time.monotonic() + 20
+    while str(window.btn_models["state"]) == "disabled":
+        assert time.monotonic() < deadline, "no list came"
+        window.update()
+        time.sleep(0.02)
+    return list(window.model_box["values"])
+
+
+@pytest.fixture
+def tabby(window, server, photos):
+    server.kind = "tabbyapi"
+    server.offers = ["Qwen3.5-9B-exl3/8.0bpw", "Other-9B-exl3/4.0bpw", "Plain-3B"]
+    server.model_path = "/models/Other-9B-exl3/4.0bpw"
+    make_image(photos / "a.png")
+    window.console.clear()
+    window.vars["server"].set(server.url)
+    window.vars["input_dir"].set(str(photos))
+    return server
+
+
+def test_the_window_lists_the_models_it_can_use(window, tabby, monkeypatch):
+    tabby.key, tabby.admin_key = "normal", "admin"
+    window.server_key.set("admin")
+    window.find_models()
+    assert found(window) == tabby.offers
+    assert "Loaded now: Other-9B-exl3/4.0bpw" in window.console.text.get("1.0", "end")
+
+    window.server_key.set("normal")
+    window.find_models()
+    assert found(window) == ["Other-9B-exl3/4.0bpw"]
+    assert "admin key" in window.console.text.get("1.0", "end")
+
+    # The window falls back on the variable, as the command it runs does.
+    window.server_key.set("")
+    monkeypatch.setenv("DUBFRAME_API_KEY", "admin")
+    window.find_models()
+    assert found(window) == tabby.offers
+    assert not tabby.loads
+
+
+def test_models_that_cannot_see_are_left_out_of_the_list(window, tabby):
+    tabby.kind, tabby.blind = "llama.cpp", ["Plain-3B"]
+    window.find_models()
+    assert found(window) == tabby.offers[:2]
+    assert "can't see photos: Plain-3B" in window.console.text.get("1.0", "end")
+
+
+@pytest.mark.parametrize(
+    ("address", "said"),
+    [("127.0.0.1:9", "No model server answers"), ("192.0.2.1", "your photos would leave it")],
+)
+def test_a_list_that_cannot_be_had_is_explained(window, tabby, address, said):
+    window.model_box.configure(values=["from before"])
+    window.vars["server"].set(address)
+    window.find_models()
+    assert found(window) == []
+    assert said in window.console.text.get("1.0", "end")
+
+
+def test_pytorch_has_no_list_of_models(window, tabby, monkeypatch):
+    window.vars["engine"].set("transformers")
+    monkeypatch.setattr(gui, "ModelServer", lambda *_a, **_k: pytest.fail("it was asked"))
+    window.find_models()
+    assert "Hugging Face" in window.status_bar_var.get()
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_the_window_asks_before_a_model_is_unloaded(window, tabby, photos, monkeypatch, yes):
+    asked = []
+
+    def ask(title, question):
+        asked.append((title, question))
+        return yes
+
+    monkeypatch.setattr(gui.messagebox, "askyesno", ask)
+    window.vars["model"].set("Plain-3B")
+    window.run_dry_run()
+    finish(window, code=0 if yes else 3)
+    ((title, question),) = asked
+    assert title == "Another model is loaded" and "load Plain-3B instead" in question
+    assert tabby.loads == (["Plain-3B"] if yes else [])
+    assert (photos / "proposals.csv").exists() is yes
+
+
+def test_the_model_that_was_picked_reaches_the_command(window, tabby):
+    window.vars["model"].set("Plain-3B")
+    args = parse_args(window.engine_args())
+    assert args.model == "Plain-3B" and not args.replace_model
+
+
+def test_turning_the_wheel_never_changes_the_model(window):
+    window.model_box.configure(values=["one", "two", "three"])
+    window.vars["model"].set("two")
+    window.vars["verbosity"].set("1")
+    boxes = [box for box in window._comboboxes(window.main_tab)]
+    assert len(boxes) == 2
+    for box in boxes:
+        for turn in ({"sequence": "<MouseWheel>", "delta": -120}, {"sequence": "<Button-5>"}):
+            box.event_generate(turn.pop("sequence"), **turn)
+    window.update()
+    assert window.vars["model"].get() == "two"
+    assert window.vars["verbosity"].get() == "1"
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_a_list_that_drops_down_has_the_colours_of_the_window(window, theme):
+    window.vars["theme"].set(theme)
+    window._apply_theme(theme)
+    palette = gui.palette_for(theme)
+    boxes = window._comboboxes(window)
+    assert window.model_box in boxes and len(boxes) >= 3
+    for box in boxes:
+        drop_down = window.tk.eval(f"ttk::combobox::PopdownWindow {box}")
+        colours = [
+            str(window.tk.call(f"{drop_down}.f.l", "cget", f"-{name}"))
+            for name in ("background", "foreground")
+        ]
+        assert colours == [palette["input"], palette["fg"]]
+
+
 def test_settings_survive_closing_the_window(window, monkeypatch):
     monkeypatch.setattr(window, "destroy", lambda: None)
     window.vars["prompt"].set("name the flower")
