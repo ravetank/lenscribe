@@ -11,7 +11,7 @@ requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [
-  { name = "Christopher Jackson" }
+  { name = "Jassy Jean Jackson" }
 ]
 keywords = ["image", "rename", "vision-language", "cli", "tkinter"]
 classifiers = [

@@ -2,7 +2,7 @@
 
 ## Before first public push
 
-- [ ] Replace placeholder author name in `pyproject.toml`
+- [x] Replace placeholder author name in `pyproject.toml` and `NOTICE`
 - [ ] Replace GitHub URLs in `pyproject.toml`
 - [x] Add the renamer (`src/dubframe/cli.py`)
 - [x] Add the window (`src/dubframe/gui.py`)
