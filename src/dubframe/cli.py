@@ -23,12 +23,13 @@ from . import __version__, captions, shutdown
 from .captions import Captions, CaptionsError
 from .changes import execute_renames, undo_run
 from .checks import check_csv
-from .engine import DEFAULT_MODEL, PROMPT, EngineError
+from .engine import DEFAULT_MODEL, PROMPT, EngineError, ModelInUse
 from .journal import JournalError
+from .model_server import DEFAULT_SERVER, KEY_VARIABLE, ModelServer, look_up
 from .names import NameBook
 from .pipeline import find_photos, propose_names
 from .proposals import CsvError, write_csv
-from .server_engine import DEFAULT_SERVER, KEY_VARIABLE, ServerEngine
+from .server_engine import ServerEngine
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +38,8 @@ DEFAULT_GPU = 0
 
 # The exit code a shell expects after Ctrl+C.
 STOPPED = 130
+# Another model is loaded, and --replace-model wasn't given. The window asks about it then.
+MODEL_IN_USE = 3
 
 AI_LIBRARIES = ("torch", "torchvision", "transformers", "qwen_vl_utils")
 
@@ -107,9 +110,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--model",
         default=None,
         metavar="ID",
-        help=f"Model to use for this run (default: {DEFAULT_MODEL}). A server that holds one model "
-        "uses the one it has loaded, and Dubframe says so when that is another one. With "
-        "--engine transformers the default is Qwen3-VL-8B-Instruct.",
+        help="Model to use for this run, by a name that --list-models shows. The run stops when "
+        f"the server can't use it. Without this, a run uses {DEFAULT_MODEL}, or the model that the "
+        "server has loaded when it holds only one. With --engine transformers the default is "
+        "Qwen3-VL-8B-Instruct.",
     )
     g_model.add_argument(
         "--max-new-tokens",
@@ -155,6 +159,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="COMMAND",
         help="Command that starts the server. It is used when no server answers, and the server is "
         "stopped at the end.",
+    )
+    g_server.add_argument(
+        "--replace-model",
+        action="store_true",
+        help="Let TabbyAPI unload the model it has, when this run needs another one. Any other "
+        "program that uses that model gets the new one too.",
     )
     g_server.add_argument(
         "--parallel",
@@ -226,6 +236,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Undo the latest run in a rename log.",
     )
     gx.add_argument("--probe", action="store_true", help="Check the engine and exit.")
+    gx.add_argument(
+        "--list-models",
+        action="store_true",
+        help="Show the models that the server has and exit. Nothing is loaded.",
+    )
 
     g_csv = p.add_argument_group("applying a CSV")
     g_csv.add_argument(
@@ -302,6 +317,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ("start_server", "server"),
         ("parallel", "server"),
         ("allow_remote_server", "server"),
+        ("replace_model", "server"),
+        ("list_models", "server"),
         ("quant", "transformers"),
         ("gpu", "transformers"),
     ):
@@ -325,7 +342,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if args.undo_run is not None and not args.undo:
         p.error("--undo-run needs --undo")
 
-    if args.copy and (args.apply or args.undo or args.probe):
+    if args.copy and (args.apply or args.undo or args.probe or args.list_models):
         p.error("--copy goes alone or with --apply-csv")
 
     if args.copy and not args.output_dir:
@@ -427,6 +444,7 @@ def open_engine(args: argparse.Namespace):
         at_once=args.parallel,
         allow_remote=args.allow_remote_server,
         start_command=args.start_server,
+        replace_model=args.replace_model,
         **shared,
     )
 
@@ -440,6 +458,28 @@ def probe(args: argparse.Namespace) -> int:
             report = engine.report()
     for name, value in report:
         print(f"{name + ':':<16}{value}")
+    return 0
+
+
+def list_models(args: argparse.Namespace) -> int:
+    server = ModelServer(args.server or DEFAULT_SERVER, allow_remote=args.allow_remote_server)
+    listing = look_up(server, args.start_server)
+    print(f"Models at {server.address.shown}, {listing.kind}:")
+    for offer in listing.offers:
+        about = [
+            text
+            for text, holds in (
+                ("loaded", offer.loaded),
+                ("Dubframe's default", offer.is_default),
+                ("can't see photos", offer.sees is False),
+            )
+            if holds
+        ]
+        print(f"  {offer.name}" + (f"  ({', '.join(about)})" if about else ""))
+    if not listing.offers:
+        print("  none")
+    if listing.note:
+        print(f"\n{listing.note}.")
     return 0
 
 
@@ -461,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
             print("Stopped. No photo was changed.")
             return STOPPED
         log.error("%s. No photo was changed, and finished captions are kept.", exc)
-        return 2
+        return MODEL_IN_USE if isinstance(exc, ModelInUse) else 2
     except (JournalError, CsvError, CaptionsError) as exc:
         log.error("%s. No photo was changed.", exc)
         return 2
@@ -492,6 +532,9 @@ def run(argv: list[str] | None = None) -> int:
     # ── Probe mode ───────────────────────────────────────────────────────
     if args.probe:
         return probe(args)
+
+    if args.list_models:
+        return list_models(args)
 
     # ── Undo mode ────────────────────────────────────────────────────────
     if args.undo:

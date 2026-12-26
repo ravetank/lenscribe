@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from urllib.parse import quote, urlsplit
 
 from . import shutdown
-from .engine import DEFAULT_MODEL, EngineError, is_default_model
+from .engine import DEFAULT_MODEL, EngineError, ModelInUse, is_default_model
 from .server_process import ServerProcess
 
 log = logging.getLogger(__name__)
@@ -50,6 +50,10 @@ class Refused(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(f"error {status}: {message}")
         self.status = status
+
+
+class NotLoaded(Exception):
+    """TabbyAPI said why it couldn't load a model."""
 
 
 class Stopped(Exception):
@@ -116,10 +120,16 @@ class Offer:
     loaded: bool = False
     sees: bool | None = None  # whether it can see photos. None when the server doesn't say
     size: int | None = None
+    where: str | None = None  # its file or folder. Only known for the loaded one
 
     @property
     def is_default(self) -> bool:
-        return is_default_model(self.name)
+        return is_default_model(self.name) or is_default_model(self.where or "")
+
+    @property
+    def file(self) -> str:
+        """The name of its file or folder, or else what the server calls it."""
+        return last_part(self.where or self.name)
 
 
 @dataclass(frozen=True)
@@ -128,7 +138,6 @@ class Listing:
 
     kind: str
     offers: tuple[Offer, ...]
-    path: str | None = None  # where the loaded model is
     may_load: bool = False  # whether Dubframe can have it load another one
 
     @property
@@ -162,19 +171,28 @@ def last_part(path: str) -> str:
     return re.split(r"[/\\]", path.rstrip("/\\"))[-1]
 
 
+def same_model(first: str, second: str) -> bool:
+    """Whether two names mean one model. Either can be the end of the other, as in a path."""
+    first, second = tidy(first), tidy(second)
+    return first == second or first.endswith("/" + second) or second.endswith("/" + first)
+
+
 def matching(wanted: str, offers: tuple[Offer, ...]) -> list[Offer]:
     """The models that a name can mean: the exact name first, then a looser reading of it."""
     if wanted == DEFAULT_MODEL:
         return [offer for offer in offers if offer.is_default]
-    looser: tuple[Callable[[str], bool], ...] = (
-        lambda name: name == wanted,
-        lambda name: tidy(name) == tidy(wanted),
-        # Only the end of a longer name or path, from either side.
-        lambda name: tidy(name).endswith("/" + tidy(wanted)),
-        lambda name: tidy(wanted).endswith("/" + tidy(name)),
+    end = "/" + tidy(wanted)
+    looser: tuple[Callable[[Offer], bool], ...] = (
+        lambda offer: offer.name == wanted,
+        lambda offer: tidy(offer.name) == tidy(wanted),
+        # Only the end of a longer name or path was given.
+        lambda offer: tidy(offer.name).endswith(end) or f"/{tidy(offer.where or '')}".endswith(end),
+        # More than the server's own name was given. Its path would have told, where there is one,
+        # because folders such as "8.0bpw" exist for many models.
+        lambda offer: not offer.where and end.endswith("/" + tidy(offer.name)),
     )
     for fits in looser:
-        if found := [offer for offer in offers if fits(offer.name)]:
+        if found := [offer for offer in offers if fits(offer)]:
             return found
     return []
 
@@ -203,7 +221,7 @@ class ModelServer:
 
     # ── Starting ─────────────────────────────────────────────────────────────
 
-    def start(self, command: str | None) -> None:
+    def start(self, command: str | None = None, *, patience: float = START_SECONDS) -> None:
         """Wait until the server answers, and start one first if there is none."""
         up = self._health()
         if up is None:
@@ -220,8 +238,10 @@ class ModelServer:
         while not up:
             if self._process and self._process.ended():
                 raise EngineError(self._process.why_it_ended())
-            if time.monotonic() - waited > START_SECONDS:
-                raise EngineError(f"{self.address.shown} still wasn't ready after 15 minutes")
+            if time.monotonic() - waited > patience:
+                raise EngineError(
+                    f"{self.address.shown} still wasn't ready after {patience / 60:.2g} minutes"
+                )
             if time.monotonic() - said > 15:
                 log.warning("Waiting until the server at %s is ready", self.address.shown)
                 said = time.monotonic()
@@ -262,20 +282,19 @@ class ModelServer:
     def look(self) -> Listing:
         """Every model the server shows, and which one is loaded."""
         about = self.about()
-        path = about.get("model_path")
-        path = path if isinstance(path, str) and path else None
+        path = path_of(about)
         cards = self._cards()
+        offers = tuple(offer_of(card) for card in cards)
+        makers = {card.get("owned_by") for card in cards}
         if about.get("role") == "router":
-            return Listing(ROUTER, tuple(offer_of(card) for card in cards), None, True)
-        permission = self._permission()
-        if permission or any(card.get("owned_by") == "tabbyAPI" for card in cards):
-            offers = tuple(offer_of(card) for card in cards)
-            return Listing(TABBY, mark_loaded(offers, path, about), path, permission == "admin")
-        if path or any(card.get("owned_by") == "llamacpp" for card in cards):
-            offers = tuple(offer_of(card) for card in cards) or (Offer(last_part(path or "")),)
-            sees = sees_photos(about)
-            return Listing(SINGLE, tuple(replace(o, loaded=True, sees=sees) for o in offers), path)
-        return Listing(OTHER, tuple(offer_of(card) for card in cards))
+            return Listing(ROUTER, offers, may_load=True)
+        permission = None if "llamacpp" in makers else self._permission()
+        if permission or "tabbyAPI" in makers:
+            return Listing(TABBY, mark_loaded(offers, path, about), permission == "admin")
+        if path or "llamacpp" in makers:
+            loaded = offers[0] if offers else Offer(last_part(path or "unknown"))
+            return Listing(SINGLE, (as_loaded(loaded, path, about),))
+        return Listing(OTHER, offers)
 
     def _cards(self) -> list[dict]:
         try:
@@ -301,26 +320,96 @@ class ModelServer:
             raise self.gone(exc) from exc
         return permission if isinstance(permission, str) else None
 
-    def pick(self, wanted: str, listing: Listing) -> Offer:
-        """The model that a name means, out of those the server has. Never another one."""
-        found = matching(wanted, listing.offers)
-        if len(found) > 1 and wanted == DEFAULT_MODEL:
+    def pick(self, wanted: str | None, listing: Listing) -> Offer:
+        """The model that a name means, out of those the server has. Never another one.
+
+        No name means Dubframe's default.
+        """
+        found = matching(wanted or DEFAULT_MODEL, listing.offers)
+        if len(found) > 1 and (wanted or DEFAULT_MODEL) == DEFAULT_MODEL:
             # One that is loaded already saves the wait.
-            found = sorted(found, key=lambda offer: not offer.loaded)[:1]
+            found = sorted(found, key=lambda offer: (offer.sees is False, not offer.loaded))[:1]
         if len(found) > 1:
             raise EngineError(
                 f"{wanted} can mean several models at {self.address.shown}: {names_of(found)}. "
                 "Give more of the name"
             )
         if not found:
-            shown = [offer for offer in listing.offers if offer.sees is not False]
+            shown = names_of(offer for offer in listing.offers if offer.sees is not False)
+            missing = wanted or f"Dubframe's default, {DEFAULT_MODEL}. Name one with --model"
             raise EngineError(
-                f"The server at {self.address.shown} doesn't have {wanted}. "
-                f"It has: {names_of(shown)}" + (f". {listing.note}" if listing.note else "")
+                f"The server at {self.address.shown} doesn't have {missing}. "
+                f"It has: {shown}" + (f". {listing.note}" if listing.note else "")
             )
         if found[0].sees is False:
             raise EngineError(self.blind(found[0].name))
         return found[0]
+
+    def make_ready(
+        self, wanted: str | None, *, replace_loaded: bool
+    ) -> tuple[Listing, Offer | None]:
+        """Find the model for this run, and have it loaded where the server allows that.
+
+        Gives no model only for a server that names none, when none was asked for.
+        """
+        listing = self.look()
+        if listing.kind == ROUTER:
+            return listing, self.pick(wanted, listing)  # it loads what a request names
+        if listing.kind == OTHER:
+            if not listing.offers:
+                return listing, Offer(wanted) if wanted else None
+            if not wanted and len(listing.offers) == 1:
+                return listing, listing.offers[0]
+            return listing, self.pick(wanted, listing)
+        loaded = listing.loaded
+        if loaded and (not wanted or loaded in matching(wanted, listing.offers)):
+            return listing, self._only_meaning(wanted, listing, loaded)
+        if listing.kind == SINGLE:
+            raise EngineError(
+                f"The server at {self.address.shown} has {loaded.file}, and not {wanted}. "
+                f"{listing.note}"
+            )
+        if not listing.may_load:
+            has = f"has {loaded.name} loaded, and not {wanted}" if loaded else "has no model loaded"
+            raise EngineError(f"The server at {self.address.shown} {has}. {listing.note}")
+        offer = self.pick(wanted, listing)
+        if loaded and not replace_loaded:
+            raise ModelInUse(
+                f"The server at {self.address.shown} has {loaded.name} loaded, which another "
+                f"program may be using. To unload it and load {offer.name}, add --replace-model"
+            )
+        return self._load(offer, loaded)
+
+    def _only_meaning(self, wanted: str | None, listing: Listing, loaded: Offer) -> Offer:
+        """The loaded model, unless the name can also mean another one."""
+        if wanted and wanted != DEFAULT_MODEL:
+            return self.pick(wanted, listing)
+        if loaded.sees is False:
+            raise EngineError(self.blind(loaded.name))
+        return loaded
+
+    def _load(self, offer: Offer, before: Offer | None) -> tuple[Listing, Offer]:
+        log.warning(
+            "Loading %s in TabbyAPI%s", offer.name, f" in place of {before.name}" if before else ""
+        )
+        try:
+            self.load(offer.name)
+        except EngineError as exc:
+            # TabbyAPI unloads the old model first, so it may be gone too.
+            lost = before and not self.look().loaded
+            raise EngineError(
+                f"{exc}" + (f". It unloaded {before.name} for this" if lost else "")
+            ) from exc
+        listing = self.look()
+        if not listing.loaded or listing.loaded.name != offer.name:
+            has = listing.loaded.name if listing.loaded else "nothing"
+            raise EngineError(
+                f"TabbyAPI was asked to load {offer.name}, but it has {has} loaded. "
+                "Another program may be changing its model"
+            )
+        if listing.loaded.sees is False:
+            raise EngineError(self.blind(offer.name))
+        return listing, listing.loaded
 
     def blind(self, name: str) -> str:
         return (
@@ -356,7 +445,7 @@ class ModelServer:
                 said = time.monotonic()
             self.sleep(0.05)
         problem = outcome[0]
-        if isinstance(problem, Refused | ServerGone | TimeoutError):
+        if isinstance(problem, NotLoaded | Refused | ServerGone | TimeoutError):
             raise EngineError(f"TabbyAPI couldn't load {name} ({problem})") from problem
         if problem:
             raise problem
@@ -453,6 +542,17 @@ class ModelServer:
             self._process.stop()
 
 
+def look_up(server: ModelServer, command: str | None = None, **options) -> Listing:
+    """What a server has, for a person to choose from. Nothing is loaded or changed."""
+    try:
+        server.start(command, **options)
+        return server.look()
+    except Stopped:
+        raise EngineError("Stopped before the server had answered") from None
+    finally:
+        server.close()
+
+
 # ── What the servers' answers mean ───────────────────────────────────────────
 
 
@@ -477,20 +577,28 @@ def sees_photos(about: dict) -> bool | None:
     return sees if isinstance(sees, bool) else None
 
 
+def path_of(about: dict) -> str | None:
+    """Where the loaded model is."""
+    path = about.get("model_path")
+    return path if isinstance(path, str) and path else None
+
+
+def as_loaded(offer: Offer, path: str | None, about: dict) -> Offer:
+    return replace(offer, loaded=True, sees=sees_photos(about), where=path)
+
+
 def mark_loaded(offers: tuple[Offer, ...], path: str | None, about: dict) -> tuple[Offer, ...]:
     """Mark the model that TabbyAPI has loaded. It lists them by where they are in its folder."""
     if not path:
         return offers
-    where = path.replace("\\", "/").rstrip("/")
-    ours = [o for o in offers if where == o.name or where.endswith("/" + o.name)]
-    # Without an admin key it only lists the loaded one, perhaps by a name its owner gave it.
-    loaded = max(ours, key=lambda o: len(o.name)) if ours else None
-    if loaded is None and len(offers) == 1 and offers[0].size:
-        loaded = offers[0]
-    if loaded is None:
-        offers = (*offers, loaded := Offer(last_part(path)))
-    marked = replace(loaded, loaded=True, sees=sees_photos(about))
-    return tuple(marked if offer is loaded else offer for offer in offers)
+    # It gives a size for the loaded one only.
+    ours = [offer for offer in offers if offer.size]
+    if len(ours) != 1:
+        ours = [offer for offer in offers if f"/{tidy(path)}".endswith("/" + tidy(offer.name))]
+    if not ours:  # it can be loaded from outside the folder that is listed
+        return (*offers, as_loaded(Offer(last_part(path)), path, about))
+    loaded = max(ours, key=lambda offer: len(offer.name))
+    return tuple(as_loaded(o, path, about) if o is loaded else o for o in offers)
 
 
 def check_loading(text: str) -> dict:
@@ -504,7 +612,7 @@ def check_loading(text: str) -> dict:
         except ValueError:
             continue
         if isinstance(last, dict) and "error" in last:
-            raise Refused(200, error_text(json.dumps(last)))
+            raise NotLoaded(error_text(json.dumps(last)))
     if not isinstance(last, dict) or last.get("status") != "finished":
         raise ServerGone("it never said that it was done")
     return last

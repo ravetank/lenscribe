@@ -21,7 +21,7 @@ PROMPT = (
 # Chosen in December 2026. docs/model-test.md says how, and what was measured.
 DEFAULT_MODEL = "Qwen3.5-9B 8-bit"
 _DEFAULT_MODEL_RE = re.compile(
-    r"(.*/)?qwen3\.5-9b([-_.:](gguf|exl3))?[-_.:]"
+    r"(.*/)?qwen3\.5-9b([-_.:](gguf|exl3))?[-_.:/]"
     r"((ud-)?q8_\w+|8bit|8-bit|int8|8(\.0+)?bpw|bpw-?8(\.0+)?)(\.gguf)?",
     re.IGNORECASE,
 )

@@ -68,7 +68,8 @@ def run(work, server, engine_name):
 
     def _run(*args):
         args = [str(arg) for arg in args]
-        if "--engine" not in args and ("--input" in args or "--probe" in args):
+        needs_engine = {"--input", "--probe", "--list-models"} & set(args)
+        if "--engine" not in args and needs_engine:
             args += ["--engine", engine_name]
         if args[-2:] == ["--engine", "server"] and "--server" not in args:
             args += ["--server", server.url]

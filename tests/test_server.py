@@ -23,8 +23,8 @@ from dubframe import shutdown
 from dubframe.captions import Captions
 from dubframe.engine import EngineError, is_default_model
 from dubframe.folders import data_folder
+from dubframe.model_server import Address, error_text
 from dubframe.pipeline import Captioner, PreparedPhoto
-from dubframe.server_engine import Address, error_text
 
 SERVER_SCRIPT = Path(__file__).with_name("stand_in_server.py")
 
@@ -168,14 +168,6 @@ def test_a_server_that_says_little_about_itself_still_works(run, photos, server)
     server.model_path = "/models/other.gguf"
     run("--input", photos)
     assert len(transformers.calls) == 2, "its replies name the model"
-
-
-def test_a_model_the_server_does_not_use_is_pointed_out(run, photos, server, caplog, monkeypatch):
-    make_image(photos / "a.png")
-    real = server.chat
-    monkeypatch.setattr(server, "chat", lambda body: real({**body, "model": ""}))
-    assert run("--input", photos, "--model", "wanted.gguf") == 0
-    assert "You asked for wanted.gguf, but the server is using Stand-In" in caplog.text
 
 
 # ── The JSON rule ────────────────────────────────────────────────────────────
@@ -588,6 +580,7 @@ SEVERAL = ["Qwen3.5-4B-Q4_K_M", "Qwen3.5-9B-Q4_K_M", "Qwen3.5-9B-Q8_0", "Other-9
         "/models/9B/Qwen3.5-9B-UD-Q8_K_XL.gguf",
         "unsloth/Qwen3.5-9B-GGUF:Q8_0",
         "Qwen3.5-9B-exl3-8.0bpw",
+        "Qwen3.5-9B-exl3/8.0bpw",
         "qwen3.5-9b-8bit",
     ],
 )
@@ -606,6 +599,8 @@ def test_names_of_the_default_model(name):
         "My-Qwen3.5-9B-Q8_0.gguf",
         "Qwen3x5-9B-Q8_0.gguf",
         "Qwen3.5-9B-exl3-4.8bpw",
+        "Qwen3.5-9B-exl3/4.0bpw",
+        "8.0bpw",
         "unknown",
     ],
 )
@@ -633,13 +628,6 @@ def test_another_loaded_model_is_used_and_named(run, photos, server, caplog, cap
     assert "default is Qwen3.5-9B 8-bit" in caplog.text
     run("--probe")
     assert "(Dubframe's default)" not in capsys.readouterr().out
-
-
-def test_naming_the_model_needs_no_reminder(run, photos, server, caplog):
-    make_image(photos / "a.png")
-    assert run("--input", photos, "--model", "Qwen3.5-4B-Q4_K_M.gguf") == 0
-    assert "No model was named" not in caplog.text
-    assert "You asked for" not in caplog.text
 
 
 def test_a_server_with_several_models_gets_asked_for_the_default(run, photos, server, caplog):

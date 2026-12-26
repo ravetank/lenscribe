@@ -32,11 +32,18 @@ class StandInServer:
         threading.Thread(target=self._http.serve_forever, args=(0.02,), daemon=True).start()
 
     def reset(self):
-        self.model_path = DEFAULT_MODEL
+        self.model_path = DEFAULT_MODEL  # the loaded one. None is a TabbyAPI without one
         self.model_size = 9_000_000_000
-        # Names of models, for a llama.cpp that holds several and loads the one a request names.
+        # Names of the models there are, when there are several. llama.cpp then loads the one that
+        # a request names. TabbyAPI lists them by where they are in its folder, /models.
         self.offers = []
+        self.blind = []  # those that can't see photos
         self.key = None
+        self.admin_key = None  # only TabbyAPI has this second key
+        self.served_name = None  # a name its owner gave the model, in TabbyAPI
+        self.load_problem = None  # why TabbyAPI can't load a model
+        self.load_seconds = 0.0
+        self.loads = []  # the names TabbyAPI was asked to load
         self.vision = True
         self.slots = 4
         self.loading = 0  # how many times /health says it is still loading
@@ -56,6 +63,76 @@ class StandInServer:
 
     # ── What the real servers do ─────────────────────────────────────────────
 
+    @property
+    def is_tabby(self):
+        return self.kind == "tabbyapi"
+
+    @property
+    def is_router(self):
+        """A llama.cpp that holds several models. "other" is a server that only OpenAI's way."""
+        return self.kind == "llama.cpp" and bool(self.offers)
+
+    def answers_as(self, body):
+        """The model in a reply. It is the one that answered, and not what the request said."""
+        if self.is_tabby:
+            return self.served_name or self.model_path.rpartition("/")[2]
+        if self.is_router or (self.kind == "other" and self.offers):
+            return body["model"]
+        return re.split(r"[/\\]", self.model_path)[-1]
+
+    def can_see(self, name):
+        return self.vision and name not in self.blind
+
+    def cards(self, key_is_admin):
+        if self.is_router:
+            return [
+                {
+                    "id": name,
+                    "owned_by": "llamacpp",
+                    "status": {"value": "loaded" if name in self.model_path else "unloaded"},
+                    "architecture": {
+                        "input_modalities": ["text", "image"] if self.can_see(name) else ["text"]
+                    },
+                }
+                for name in self.offers
+            ]
+        if self.is_tabby:
+            loaded = (self.model_path or "").removeprefix("/models/")
+            names = [*self.offers] if key_is_admin else []
+            if loaded and loaded not in names:
+                names.append(loaded)
+            return [
+                {
+                    "id": (not key_is_admin and self.served_name) or name,
+                    "owned_by": "tabbyAPI",
+                    "meta": {"size": self.model_size if name == loaded else None},
+                }
+                for name in names
+            ]
+        if self.kind == "other" or not self.has_props:
+            return [{"id": name} for name in self.offers or [self.model_path]]
+        name = re.split(r"[/\\]", self.model_path)[-1]
+        return [{"id": name, "owned_by": "llamacpp", "meta": {"size": self.model_size}}]
+
+    def loading_report(self, name):
+        """What TabbyAPI sends while it loads. It says 200 first, so a failure comes in the text."""
+
+        def line(content):
+            return f"data: {json.dumps(content)}\r\n\r\n"
+
+        self.loads.append(name)
+        if self.model_path == f"/models/{name}":
+            return line({"model_type": "model", "module": 1, "modules": 1, "status": "finished"})
+        self.model_path = None  # it unloads the old one first
+        time.sleep(self.load_seconds)
+        if self.load_problem:
+            return line({"error": {"message": self.load_problem, "trace": "..."}})
+        self.model_path = f"/models/{name}"
+        return "".join(
+            line({"model_type": "model", "module": n, "modules": 2, "status": status})
+            for n, status in ((1, "processing"), (2, "processing"), (2, "finished"))
+        )
+
     def schema_of(self, body):
         """Where each server looks for the JSON rule. Anything else is ignored in silence."""
         wanted = body.get("response_format") or {}
@@ -67,8 +144,6 @@ class StandInServer:
         return wrapper.get("schema")
 
     def chat(self, body):
-        if body.get("model") and not self.offers:
-            self.model_path = f"/models/{body['model']}"
         picture, question = body["messages"][0]["content"]
         data = re.fullmatch(r"data:image/\w+;base64,(.*)", picture["image_url"]["url"]).group(1)
         with Image.open(io.BytesIO(base64.b64decode(data))) as image:
@@ -102,34 +177,26 @@ class StandInServer:
                 if not self.allowed():
                     return None
                 named = parse_qs(self.path.partition("?")[2]).get("model", [""])[0]
-                if page == "/props" and server.offers and not named:
-                    return self.reply({"role": "router", "model_path": "none"})
-                if page == "/props" and server.offers and not self.is_offered(named):
-                    return None
-                if page == "/props" and server.has_props:
+                if page == "/props" and server.has_props and server.kind != "other":
+                    if server.is_router and not named:
+                        return self.reply({"role": "router", "model_path": "none"})
+                    if server.is_router and not self.is_offered(named):
+                        return None
+                    if server.model_path is None:
+                        return self.error(503, "No models are currently loaded.")
+                    loaded = named or server.model_path.removeprefix("/models/")
                     return self.reply(
                         {
                             "model_path": server.model_path,
                             "total_slots": server.slots,
-                            "modalities": {"vision": server.vision},
+                            "modalities": {"vision": server.can_see(loaded)},
                         }
                     )
                 if page == "/v1/models":
-                    if server.offers:
-                        models = [
-                            {
-                                "id": name,
-                                "status": {
-                                    "value": "loaded" if name in server.model_path else "unloaded"
-                                },
-                            }
-                            for name in server.offers
-                        ]
-                        return self.reply({"object": "list", "data": models})
-                    model = {"id": server.model_path}
-                    if server.kind == "llama.cpp":
-                        model["meta"] = {"size": server.model_size}
-                    return self.reply({"object": "list", "data": [model]})
+                    cards = server.cards(self.is_admin())
+                    return self.reply({"object": "list", "data": cards})
+                if page == "/v1/auth/permission" and server.is_tabby:
+                    return self.reply({"permission": "admin" if self.is_admin() else "api"})
                 return self.error(404, "File Not Found")
 
             def do_POST(self):  # noqa: N802
@@ -139,8 +206,18 @@ class StandInServer:
                     return None
                 if not self.allowed():
                     return None
+                if self.path == "/v1/model/load" and server.is_tabby:
+                    if not self.is_admin():
+                        return self.error(401, "Invalid admin key")
+                    if body["model_name"] not in server.offers:
+                        return self.error(404, "Could not find the model path for load.")
+                    return self.reply(server.loading_report(body["model_name"]))
                 assert self.path == "/v1/chat/completions"
-                if server.offers and not self.is_offered(body.get("model")):
+                if server.is_tabby:
+                    assert "model" not in body, "it can be set to load what a request names"
+                    if server.model_path is None:
+                        return self.error(503, "No models are currently loaded.")
+                elif server.offers and not self.is_offered(body.get("model")):
                     return None
                 with server.lock:
                     server.requests.append((dict(self.headers), body))
@@ -159,12 +236,13 @@ class StandInServer:
                             return self.error(content, "it went wrong")
                         if isinstance(content, tuple):
                             content, reason = content
+                    answers_as = server.answers_as(body)
                     if content is None:
                         content = server.chat(body)
                     message = {"role": "assistant", "content": content}
                     return self.reply(
                         {
-                            "model": server.model_path,
+                            "model": answers_as,
                             "choices": [{"message": message, "finish_reason": reason}],
                         }
                     )
@@ -180,10 +258,17 @@ class StandInServer:
                 return False
 
             def allowed(self):
-                if server.key and self.headers.get("Authorization") != f"Bearer {server.key}":
+                keys = {f"Bearer {key}" for key in (server.key, server.admin_key) if key}
+                if keys and self.headers.get("Authorization") not in keys:
                     self.error(401, "Invalid API key")
                     return False
                 return True
+
+            def is_admin(self):
+                """Without any key, TabbyAPI lets everyone do everything."""
+                if not (server.key or server.admin_key):
+                    return True
+                return self.headers.get("Authorization") == f"Bearer {server.admin_key}"
 
             def error(self, status, message):
                 # FastAPI, under TabbyAPI, says "detail". llama.cpp follows OpenAI.
@@ -195,7 +280,7 @@ class StandInServer:
                 return self.reply(wrapped, status)
 
             def reply(self, content, status=200):
-                data = json.dumps(content).encode()
+                data = (content if isinstance(content, str) else json.dumps(content)).encode()
                 try:
                     self.send_response(status)
                     self.send_header("Content-Type", "application/json")

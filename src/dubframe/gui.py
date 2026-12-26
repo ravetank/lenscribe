@@ -24,9 +24,9 @@ from .checks import CheckedCsv, check_csv, place
 from .cli import DEFAULT_GPU, DEFAULT_QUANT, parse_args
 from .engine import DEFAULT_MODEL
 from .folders import settings_folder
+from .model_server import DEFAULT_SERVER, KEY_VARIABLE
 from .proposals import CSV_ENCODING, CsvError, read_csv, replace_file
 from .proposals import CSV_FIELDS as BACKEND_CSV_COLUMNS
-from .server_engine import DEFAULT_SERVER, KEY_VARIABLE
 
 try:
     from PIL import Image, ImageOps, ImageTk
