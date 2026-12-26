@@ -9,8 +9,7 @@ renamed until you have seen the new names.
 
 ## Status
 
-Not released yet. Work towards v0.1.0 is under way. Mistakes in an edited CSV, such as a changed
-file extension, are not caught yet, so look it over before you apply it.
+Not released yet. Work towards v0.1.0 is under way.
 
 ## Install
 
@@ -58,8 +57,27 @@ dubframe --input ./photos --copy --output-dir ./renamed   # copy instead of rena
 dubframe --help                              # everything else
 ```
 
-In `proposals.csv`, change `proposed_name` to pick another name, or delete a row to leave that
-photo alone.
+In `proposals.csv`, change `proposed_name` to pick another name. To leave a photo alone, delete its
+row or change `status` to `skipped`.
+
+The whole CSV is checked before the first photo changes. If one row can't be done, nothing is
+renamed, and every problem is listed with its row number as a spreadsheet shows it. That covers:
+
+- a blank name, a folder in a name, a changed extension, or a name Windows doesn't allow
+- a photo that isn't there, or that is in two rows
+- a name that another photo has or gets
+- a missing column, a status that isn't known, or a comma that needed quotes
+
+Fix the rows and apply again, or leave them out and rename the others:
+
+```bash
+dubframe --apply-csv proposals.csv --skip-bad-rows
+```
+
+The window lists the same problems and asks before it leaves rows out.
+
+A new preview never replaces a CSV you edited. The one that was there is kept beside it as
+`proposals.old-1.csv`. If you save the CSV from Excel, choose the type "CSV UTF-8".
 
 ### Undo
 
@@ -85,7 +103,7 @@ Linux.
 | `python rename_by_content.py ...` | `dubframe ...`, with the same options |
 | `python qwen_renamer_tkinter_gui.py` | `dubframe gui` |
 
-The CSV and caption checkpoint keep their names and formats. The window reads your old
+The CSV and caption checkpoint keep their names and columns. The window reads your old
 settings the first time you start it from the folder that holds
 `qwen_renamer_gui_config.json`.
 

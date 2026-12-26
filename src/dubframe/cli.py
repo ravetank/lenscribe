@@ -3,7 +3,8 @@
 Workflow:
     1. Dry-run (default):  generates proposals.csv for human review.
     2. Edit the CSV:       delete rows or tweak proposed_name as needed.
-    3. Apply:              --apply renames in-place; --apply-csv applies an edited CSV.
+    3. Apply:              --apply renames in-place; --apply-csv checks an edited CSV from
+                           start to end, then applies it.
 
 ``dubframe gui`` opens the window, which runs this same command for every action.
 """
@@ -18,9 +19,10 @@ import sys
 from pathlib import Path
 
 from . import __version__, shutdown
-from .changes import execute_from_csv, execute_renames, undo_run
+from .changes import execute_renames, undo_run
+from .checks import check_csv
 from .journal import JournalError
-from .proposals import write_csv
+from .proposals import CsvError, write_csv
 
 log = logging.getLogger(__name__)
 
@@ -169,7 +171,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         metavar="FILE",
-        help="Apply renames from a previously generated (and optionally edited) CSV.",
+        help="Apply renames from a previously generated (and optionally edited) CSV. "
+        "One bad row stops the run before any photo changes.",
     )
     gx.add_argument(
         "--copy",
@@ -184,6 +187,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Undo the latest run in a rename log.",
     )
     gx.add_argument("--probe", action="store_true", help="Print environment info and exit.")
+
+    g_csv = p.add_argument_group("applying a CSV")
+    g_csv.add_argument(
+        "--skip-bad-rows",
+        action="store_true",
+        help="With --apply-csv, leave out the rows that can't be done and apply the others.",
+    )
 
     g_undo = p.add_argument_group("undo")
     g_undo.add_argument(
@@ -240,6 +250,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if args.command == "gui" and len(argv) > 1:
         p.error("gui takes no other options; set them in the window")
 
+    if args.skip_bad_rows and not args.apply_csv:
+        p.error("--skip-bad-rows needs --apply-csv")
+
     if args.undo_run is not None and not args.undo:
         p.error("--undo-run needs --undo")
 
@@ -256,6 +269,34 @@ def settings_of(args: argparse.Namespace) -> dict:
         for name, value in vars(args).items()
         if value is not None and name != "command"
     }
+
+
+def apply_csv(args: argparse.Namespace) -> int:
+    """Check the whole CSV, and change photos only when every row can be done."""
+    checked = check_csv(args.apply_csv, args.output_dir if args.copy else None)
+    say = log.warning if args.skip_bad_rows else log.error
+    for number, problem in checked.problems:
+        say("Row %d: %s", number, problem)
+    if checked.problems and not args.skip_bad_rows:
+        log.error(
+            "No photo was changed, because %d of the rows in %s can't be done. Fix them, or add "
+            "--skip-bad-rows to apply only the others.",
+            checked.bad_rows,
+            args.apply_csv,
+        )
+        return 2
+
+    success, skipped = execute_renames(
+        checked.ready,
+        args.rename_log,
+        copy_mode=args.copy,
+        output_dir=args.output_dir,
+        settings=settings_of(args),
+    )
+    print(f"Applied: {success} | Skipped: {skipped + checked.bad_rows}")
+    if not checked.ready:
+        print("There was nothing to apply.")
+    return STOPPED if shutdown.requested else 0
 
 
 def open_window() -> int:
@@ -299,7 +340,7 @@ def keep_output_printable() -> None:
 def main(argv: list[str] | None = None) -> int:
     try:
         return run(argv)
-    except JournalError as exc:
+    except (JournalError, CsvError) as exc:
         log.error("%s. No photo was changed.", exc)
         return 2
     except sqlite3.Error as exc:
@@ -340,15 +381,7 @@ def run(argv: list[str] | None = None) -> int:
         if not args.apply_csv.exists():
             log.error("CSV not found: %s", args.apply_csv)
             return 2
-        success, skipped = execute_from_csv(
-            args.apply_csv,
-            args.rename_log,
-            copy_mode=args.copy,
-            output_dir=args.output_dir,
-            settings=settings_of(args),
-        )
-        print(f"Applied: {success} | Skipped: {skipped}")
-        return STOPPED if shutdown.requested else 0
+        return apply_csv(args)
 
     # ── Standard pipeline: caption → CSV → optional apply ────────────────
     if not args.input.exists():
@@ -369,11 +402,22 @@ def run(argv: list[str] | None = None) -> int:
         print("No images to process.")
         return 0
 
-    write_csv(args.csv, proposals)
+    try:
+        kept = write_csv(args.csv, proposals)
+    except OSError as exc:
+        log.error(
+            "Can't write %s: %s. Close it if another program has it open, then run this again. "
+            "Finished captions are kept, and no photo was changed.",
+            args.csv,
+            exc,
+        )
+        return 2
 
     ready = sum(1 for p in proposals if p.status == "ready")
     errors = sum(1 for p in proposals if p.status == "error")
     print(f"\nWrote preview: {args.csv}")
+    if kept:
+        print(f"Kept the CSV that was there, in case you had edited it: {kept}")
     print(f"Ready: {ready} | Errors: {errors} | Total: {len(proposals)}")
 
     if shutdown.requested:

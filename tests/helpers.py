@@ -34,7 +34,7 @@ def snapshot(folder):
 
 
 def read_rows(path):
-    with path.open(newline="", encoding="utf-8") as handle:
+    with path.open(newline="", encoding="utf-8-sig") as handle:
         return list(csv.DictReader(handle))
 
 
@@ -43,3 +43,9 @@ def write_rows(path, rows, *, fields=None, encoding="utf-8"):
         writer = csv.DictWriter(handle, fields or list(rows[0]), extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
+
+
+def apply_rows(run, work, rows, *flags, **options):
+    """Save an edited CSV and apply it. Returns the exit code."""
+    write_rows(work / "edited.csv", rows, **options)
+    return run("--apply-csv", work / "edited.csv", *flags)

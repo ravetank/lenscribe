@@ -244,7 +244,7 @@ def collect_proposals(
 
                 proposals.append(
                     Proposal(
-                        source=str(path),
+                        source=str(path.absolute()),
                         caption=caption,
                         stem=stem,
                         width=work_item.width,
@@ -259,7 +259,7 @@ def collect_proposals(
                 log.error("Failed on %s: %s", path, exc)
                 proposals.append(
                     Proposal(
-                        source=str(path),
+                        source=str(path.absolute()),
                         caption=f"ERROR: {exc}",
                         stem="",
                         width=0,

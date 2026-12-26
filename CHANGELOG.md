@@ -19,15 +19,28 @@ All notable changes to this project will be documented in this file.
   Logs from the old scripts still undo, and the original file is kept.
 - The window keeps every run in one undo log instead of starting a new file each time.
 - Stopping with Ctrl+C exits with code 130, and undoing with a missing log is an error.
+- One bad row in an edited CSV stops the run before any photo changes, and every problem is listed
+  with its row. Such rows used to be skipped without a word, applied as they were, or stop the run
+  partway.
+- The CSV needs a `status` column to be applied. A misspelled heading used to make every row ready.
+- The CSV holds full paths, so it can be applied from any folder, and opens in Excel with accented
+  letters intact.
 
 ### Added
 
 - `dubframe --version`.
 - `--undo-run N` undoes a chosen run.
+- `--skip-bad-rows` applies the rows of a CSV that can be done and lists the others. The window
+  offers the same.
+- Names can be passed from photo to photo in one CSV, in any row order.
 
 ### Fixed
 
 - Undo works after a crash or a kill partway through a run.
+- A second preview no longer overwrites an edited CSV. The earlier one is kept beside it.
+- A CSV saved by Excel as "CSV UTF-8" can be applied.
+- A name in a CSV can no longer put a photo in another folder or change its extension.
+- Changing only the case of a name works on Windows.
 - Undo removes copies. It used to refuse every one.
 - Undo works from any folder, can be finished later, and finds the latest run after the window is
   restarted.

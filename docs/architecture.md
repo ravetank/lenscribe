@@ -10,6 +10,7 @@ Dubframe is one package, `src/dubframe`, with one command, `dubframe`.
 | `engine.py` | Loads the vision model. The only file that imports the AI libraries |
 | `names.py` | Turns a caption into a safe, unique file name |
 | `proposals.py` | The proposed names, and the CSV they are reviewed in |
+| `checks.py` | Checks an edited CSV from start to end, and puts its renames in an order that works |
 | `changes.py` | Renames, copies and undoes. The only file that changes photos on disk |
 | `journal.py` | Records every change before it happens, in `rename_log.db`, with a readable copy in `rename_log.json` |
 | `checkpoint.py` | Saves finished captions, so an interrupted run can carry on |
@@ -17,6 +18,18 @@ Dubframe is one package, `src/dubframe`, with one command, `dubframe`.
 
 A run goes scan, caption, propose, write the CSV, and stops there. Applying the CSV and undoing
 are separate runs, and neither loads the model.
+
+## How an edited CSV is checked
+
+`checks.py` reads the whole CSV and looks at the disk, but changes nothing. It returns the renames
+that can be done and a list of problems. The command goes on only when that list is empty, or with
+`--skip-bad-rows`. The window runs the same check first, so it can show the list and ask.
+
+When a photo takes the name of another photo in the CSV, the other one is renamed first. Photos
+that trade names in a circle are refused, because no order works.
+
+A photo can still disappear, or its name be taken, between the check and its turn. That photo is
+skipped, and the journal says why.
 
 ## How undo survives a crash
 
