@@ -9,9 +9,8 @@ renamed until you have seen the new names.
 
 ## Status
 
-Not released yet. Work towards v0.1.0 is under way, and undo is not finished: if the app is
-stopped partway through renaming, that run can't be undone. Until that is fixed, use `--copy`
-for photos you care about.
+Not released yet. Work towards v0.1.0 is under way. Mistakes in an edited CSV, such as a changed
+file extension, are not caught yet, so look it over before you apply it.
 
 ## Install
 
@@ -54,13 +53,27 @@ Or work from the command line. Put `uv run --no-sync` in front of these too:
 ```bash
 dubframe --input ./photos -v                 # write proposals.csv, rename nothing
 dubframe --apply-csv proposals.csv           # rename, using the CSV as you edited it
-dubframe --undo rename_log.json              # put the old names back
+dubframe --undo rename_log.json              # undo the latest run
 dubframe --input ./photos --copy --output-dir ./renamed   # copy instead of rename
 dubframe --help                              # everything else
 ```
 
 In `proposals.csv`, change `proposed_name` to pick another name, or delete a row to leave that
 photo alone.
+
+### Undo
+
+Every run is written to `rename_log.db` before any photo changes, so undo works even if the app
+or the computer stopped partway. `rename_log.json` beside it is a copy for you to read. Keep both
+files for as long as you might want to undo.
+
+- `--undo` reverses the latest run. Run it again to reverse the one before.
+- `--undo-run 3` picks a run by its number in `rename_log.json`.
+- Undoing a copy run deletes the copies. A copy is kept if you edited it or if its original is
+  gone.
+- A photo that can't go back is named, with the reason, and nothing is overwritten. Fix the
+  reason and undo again to finish.
+- Logs from the old scripts still work.
 
 The window keeps its settings in `%APPDATA%\Dubframe` on Windows and `~/.config/dubframe` on
 Linux.
@@ -72,7 +85,7 @@ Linux.
 | `python rename_by_content.py ...` | `dubframe ...`, with the same options |
 | `python qwen_renamer_tkinter_gui.py` | `dubframe gui` |
 
-The CSV, undo log and caption checkpoint keep their names and formats. The window reads your old
+The CSV and caption checkpoint keep their names and formats. The window reads your old
 settings the first time you start it from the folder that holds
 `qwen_renamer_gui_config.json`.
 

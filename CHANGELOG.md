@@ -14,13 +14,25 @@ All notable changes to this project will be documented in this file.
 - The window no longer asks for a script and a Python program, because it runs the installed
   command.
 - Python 3.12 or newer is required.
+- Undo reverses only the latest run, and undoing again reverses the one before.
+- The undo log is now `rename_log.db`, with a readable record of every run in `rename_log.json`.
+  Logs from the old scripts still undo, and the original file is kept.
+- The window keeps every run in one undo log instead of starting a new file each time.
+- Stopping with Ctrl+C exits with code 130, and undoing with a missing log is an error.
 
 ### Added
 
 - `dubframe --version`.
+- `--undo-run N` undoes a chosen run.
 
 ### Fixed
 
+- Undo works after a crash or a kill partway through a run.
+- Undo removes copies. It used to refuse every one.
+- Undo works from any folder, can be finished later, and finds the latest run after the window is
+  restarted.
+- Ctrl+C while captioning no longer goes on to rename what was captioned.
+- A damaged undo log is kept and reported instead of being replaced.
 - Undo, applying a CSV and `--help` no longer need PyTorch. Captioning without it says what is
   missing.
 - `--help` and other piped output no longer crash on Windows when a letter is missing from its old

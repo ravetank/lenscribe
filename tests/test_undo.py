@@ -7,8 +7,8 @@ import sys
 from pathlib import Path
 
 import pytest
-from crash_during_apply import CRASHED
-from helpers import known_fault, make_image, snapshot
+from crash import CRASHED
+from helpers import make_image, snapshot, write_rows
 
 TESTS = Path(__file__).parent
 SOURCE = TESTS.parent / "src"
@@ -34,9 +34,10 @@ def test_undo_restores_names_and_contents(run, photos, work, three):
     assert snapshot(photos) != three
 
     assert run("--undo", work / "rename_log.json") == 0
-
     assert snapshot(photos) == three
-    assert not (work / "rename_log.json").exists()
+
+    assert run("--undo", work / "rename_log.json") == 0
+    assert snapshot(photos) == three, "there is nothing left to undo"
 
 
 def test_undo_never_overwrites_a_new_photo(run, photos, work, three):
@@ -50,7 +51,10 @@ def test_undo_never_overwrites_a_new_photo(run, photos, work, three):
     assert newcomer.read_bytes() == newcomer_bytes
     assert three["a.png"] in after.values(), "the photo that couldn't go back must survive"
     assert after["b.png"] == three["b.png"]
-    assert (work / "rename_log.json").exists(), "the log is kept while something is left to undo"
+
+    newcomer.unlink()
+    assert run("--undo", work / "rename_log.json") == 0
+    assert snapshot(photos) == three
 
 
 def test_undo_reverses_a_chain_of_renames(run, photos, work):
@@ -66,24 +70,12 @@ def test_undo_reverses_a_chain_of_renames(run, photos, work):
     assert list(snapshot(photos)) == ["three.png"]
 
     run("--undo", work / "rename_log.json")
+    assert list(snapshot(photos)) == ["two.png"]
+    run("--undo", work / "rename_log.json")
 
     assert snapshot(photos) == before
 
 
-@known_fault(5, "the log is only written after the whole run")
-def test_undo_after_a_crash_partway(run, photos, work, three):
-    run("--input", photos)
-    log = work / "rename_log.json"
-    crash = python(TESTS / "crash_during_apply.py", work / "proposals.csv", log, 2, cwd=work)
-    if crash.returncode != CRASHED or len(set(snapshot(photos)) - set(three)) != 2:
-        pytest.fail(f"the crash did not happen as planned: {crash.stderr}", pytrace=False)
-
-    run("--undo", log)
-
-    assert snapshot(photos) == three
-
-
-@known_fault(5, "undo refuses copies because the original still exists")
 def test_undo_removes_copies_and_keeps_originals(run, photos, work, three):
     out = work / "out"
     run("--input", photos, "--copy", "--output-dir", out)
@@ -94,18 +86,17 @@ def test_undo_removes_copies_and_keeps_originals(run, photos, work, three):
     assert snapshot(out) == {}
 
 
-@known_fault(5, "a damaged log is replaced without a warning")
 def test_damaged_log_is_kept(run, photos, work, three):
     damaged = '[{"original": "old.png", '
     (work / "rename_log.json").write_text(damaged, encoding="utf-8")
 
     run("--input", photos, "--apply")
 
-    kept = [path.read_text(encoding="utf-8") for path in work.glob("rename_log*")]
-    assert any(damaged in text for text in kept)
+    assert (work / "rename_log.damaged.json").read_text(encoding="utf-8") == damaged
+    run("--undo", work / "rename_log.json")
+    assert snapshot(photos) == three
 
 
-@known_fault(5, "the log stores paths relative to the folder you ran it from")
 def test_undo_works_from_another_folder(run, photos, work, three, monkeypatch):
     run("--input", "photos", "--apply")
     elsewhere = work / "elsewhere"
@@ -117,7 +108,6 @@ def test_undo_works_from_another_folder(run, photos, work, three, monkeypatch):
     assert snapshot(photos) == three
 
 
-@known_fault(5, "undo reverses every run in the log, not the last one")
 def test_undo_reverses_only_the_last_run(run, photos, work):
     make_image(photos / "a.png", "red")
     run("--input", photos, "--apply")
@@ -130,7 +120,6 @@ def test_undo_reverses_only_the_last_run(run, photos, work):
     assert snapshot(photos) == after_first_run
 
 
-@known_fault(5, "photos already restored count as failures the second time")
 def test_undo_can_be_finished_later(run, photos, work, three):
     run("--input", photos, "--apply")
     log = work / "rename_log.json"
@@ -141,6 +130,7 @@ def test_undo_can_be_finished_later(run, photos, work, three):
     (work / "moved-away.png").rename(moved)
 
     assert run("--undo", log) == 0
+    assert snapshot(photos) == three
 
 
 # Hides the AI libraries even on a machine that has them.
@@ -169,18 +159,175 @@ def test_captioning_without_the_ai_libraries_says_what_is_missing(photos, work, 
     assert snapshot(photos) == three
 
 
-def test_undo_with_no_log_changes_nothing(run, photos, work, three):
-    run("--undo", work / "rename_log.json")
+def test_undo_with_no_log_is_an_error(run, photos, work, three):
+    assert run("--undo", work / "rename_log.json") == 2
+    assert snapshot(photos) == three
+    assert not (work / "rename_log.db").exists()
+
+
+# ── Crashes ──────────────────────────────────────────────────────────────────
+
+
+def crash(moment, count, *options, cwd):
+    result = python(TESTS / "crash.py", moment, count, *options, cwd=cwd)
+    if result.returncode != CRASHED:
+        pytest.fail(f"it did not crash as planned: {result.stderr}", pytrace=False)
+
+
+@pytest.fixture
+def chain(photos, work):
+    """Four renames in one CSV, where each photo takes the name the one before just left."""
+    colours = ("red", "green", "blue", "yellow")
+    for number, colour in enumerate(colours, 1):
+        make_image(photos / f"{number}.png", colour)
+    rows = [
+        {
+            "source_path": photos / f"{number}.png",
+            "proposed_name": f"{number + 1}.png",
+            "status": "ready",
+        }
+        for number in (4, 3, 2, 1)
+    ]
+    write_rows(work / "chain.csv", rows)
+    return snapshot(photos)
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+@pytest.mark.parametrize("count", [1, 2, 3, 4])
+def test_undo_after_a_crash_at_any_rename(run, photos, work, chain, moment, count):
+    log = work / "rename_log.json"
+    crash(moment, count, "--apply-csv", work / "chain.csv", cwd=work)
+    renamed = count - (moment == "before")
+    assert (photos / "5.png").exists() == (renamed > 0)
+
+    assert run("--undo", log) == 0
+
+    assert snapshot(photos) == chain
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+@pytest.mark.parametrize("count", [1, 2, 3, 4])
+def test_undo_can_crash_too(run, photos, work, chain, moment, count):
+    log = work / "rename_log.json"
+    assert run("--apply-csv", work / "chain.csv") == 0
+    crash(moment, count, "--undo", log, cwd=work)
+
+    assert run("--undo", log) == 0
+
+    assert snapshot(photos) == chain
+
+
+def test_next_run_settles_a_crashed_one(run, photos, work, three):
+    run("--input", photos)
+    crash("after", 2, "--apply-csv", work / "proposals.csv", cwd=work)
+    halfway = snapshot(photos)
+
+    assert run("--input", photos, "--apply") == 0
+
+    log = work / "rename_log.json"
+    states = [entry["state"] for entry in json.loads(log.read_text(encoding="utf-8"))["runs"]]
+    assert states == ["stopped", "applied"]
+    run("--undo", log)
+    assert snapshot(photos) == halfway
+    run("--undo", log)
     assert snapshot(photos) == three
 
 
-def test_log_format_is_the_one_older_versions_wrote(run, photos, work, three):
-    """Step 5 replaces this log. Undo has to keep reading files in this shape."""
-    renamed = photos / "renamed.png"
-    (photos / "a.png").rename(renamed)
-    entry = {"original": str(photos / "a.png"), "renamed": str(renamed), "mode": "rename"}
-    (work / "old.json").write_text(json.dumps([entry]), encoding="utf-8")
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_crash_halfway_through_a_copy(run, photos, work, three, count):
+    out = work / "out"
+    options = ("--input", photos, "--copy", "--output-dir", out)
+    crash("during", count, *options, cwd=work)
+    finished = {name for name in snapshot(out) if name.endswith(".png")}
+    assert len(finished) == count - 1
+
+    assert run("--undo", work / "rename_log.json") == 0
+
+    assert snapshot(photos) == three
+    assert snapshot(out) == {}
+
+
+# ── Copies ───────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def copied(run, photos, work, three):
+    out = work / "out"
+    run("--input", photos, "--copy", "--output-dir", out)
+    return out / "plain-red-square__64x48.png"
+
+
+def test_undo_keeps_a_copy_that_was_edited(run, work, copied):
+    copied.write_bytes(copied.read_bytes() + b"my edit")
+
+    assert run("--undo", work / "rename_log.json") == 1
+
+    assert list(snapshot(copied.parent)) == [copied.name]
+
+
+def test_undo_keeps_a_copy_whose_original_is_gone(run, photos, work, copied, caplog):
+    (photos / "a.png").unlink()
+
+    assert run("--undo", work / "rename_log.json") == 1
+
+    assert "a.png is gone" in caplog.text
+    assert list(snapshot(copied.parent)) == [copied.name]
+
+
+def test_copies_of_read_only_photos_can_be_undone(run, photos, work):
+    source = make_image(photos / "a.png")
+    source.chmod(0o444)
+    out = work / "out"
+    run("--input", photos, "--copy", "--output-dir", out)
+    assert len(snapshot(out)) == 1
+
+    assert run("--undo", work / "rename_log.json") == 0
+
+    assert snapshot(out) == {}
+    source.chmod(0o644)
+
+
+# ── Logs from the old scripts ────────────────────────────────────────────────
+
+
+def test_old_log_still_undoes(run, photos, work, three):
+    (photos / "a.png").rename(photos / "renamed.png")
+    entry = {
+        "original": str(photos / "a.png"),
+        "renamed": str(photos / "renamed.png"),
+        "mode": "rename",
+    }
+    old = json.dumps([entry])
+    (work / "old.json").write_text(old, encoding="utf-8")
 
     assert run("--undo", work / "old.json") == 0
 
+    assert snapshot(photos) == three
+    assert (work / "old.old-format.json").read_text(encoding="utf-8") == old
+
+
+def test_old_log_with_relative_paths_undoes_from_anywhere(run, photos, work, three, monkeypatch):
+    (photos / "a.png").rename(photos / "renamed.png")
+    entry = {"original": "photos/a.png", "renamed": "photos/renamed.png", "mode": "rename"}
+    (work / "rename_log.json").write_text(json.dumps([entry]), encoding="utf-8")
+    (work / "elsewhere").mkdir()
+    monkeypatch.chdir(work / "elsewhere")
+
+    assert run("--undo", work / "rename_log.json") == 0
+
+    assert snapshot(photos) == three
+
+
+def test_new_runs_keep_an_old_log_reachable(run, photos, work, three):
+    (photos / "a.png").rename(photos / "renamed.png")
+    halfway = snapshot(photos)
+    entry = {"original": str(photos / "a.png"), "renamed": str(photos / "renamed.png")}
+    log = work / "rename_log.json"
+    log.write_text(json.dumps([entry]), encoding="utf-8")
+
+    run("--input", photos, "--apply")
+
+    run("--undo", log)
+    assert snapshot(photos) == halfway
+    run("--undo", log)
     assert snapshot(photos) == three
