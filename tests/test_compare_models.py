@@ -493,6 +493,9 @@ def test_the_whole_test_from_the_command_line(measure, photos, results, monkeypa
     before = snapshot(photos)
     for entrant in (TODAY, *CHALLENGERS, "small-gpu", "cpu"):
         assert measure(entrant) == 0
+        # Two tiny photos take so little time that one model can seem 25% faster by chance.
+        run = cm.load_run(results, entrant).data
+        cm.write_json(results / f"run-{entrant}.json", {**run, "seconds_per_photo": 1.0})
     # The stand-in models all say the same, so there is nothing to ask.
     assert cm.main(["judge", "--results", str(results), "--no-browser"]) == 0
     assert "No challenger won" in capsys.readouterr().out
