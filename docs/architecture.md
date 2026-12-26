@@ -13,11 +13,19 @@ Dubframe is one package, `src/dubframe`, with one command, `dubframe`.
 | `checks.py` | Checks an edited CSV from start to end, and puts its renames in an order that works |
 | `changes.py` | Renames, copies and undoes. The only file that changes photos on disk |
 | `journal.py` | Records every change before it happens, in `rename_log.db`, with a readable copy in `rename_log.json` |
-| `checkpoint.py` | Saves finished captions, so an interrupted run can carry on |
+| `captions.py` | Keeps finished captions, by the contents of the photo and the settings |
+| `folders.py` | Where the settings and captions are kept |
 | `shutdown.py` | Lets Ctrl+C stop a run after the photo it is on |
 
 A run goes scan, caption, propose, write the CSV, and stops there. Applying the CSV and undoing
 are separate runs, and neither loads the model.
+
+## When a caption is reused
+
+`captions.py` keys each caption by the SHA-256 of the photo and by everything that shapes the
+caption: engine, model, quantization, prompt, image size and length. Options that only shape the
+name, such as the longest slug, are left out. A new option that changes what the model says must
+be added to those settings, or old captions will be reused wrongly.
 
 ## How an edited CSV is checked
 

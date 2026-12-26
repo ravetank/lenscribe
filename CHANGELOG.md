@@ -22,6 +22,8 @@ All notable changes to this project will be documented in this file.
 - One bad row in an edited CSV stops the run before any photo changes, and every problem is listed
   with its row. Such rows used to be skipped without a word, applied as they were, or stop the run
   partway.
+- Finished captions belong to the contents of a photo and the settings that made them, and are kept
+  in one file for every folder. Captions from earlier versions are set aside.
 - The CSV needs a `status` column to be applied. A misspelled heading used to make every row ready.
 - The CSV holds full paths, so it can be applied from any folder, and opens in Excel with accented
   letters intact.
@@ -37,6 +39,9 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - Undo works after a crash or a kill partway through a run.
+- A new photo under an old file name no longer gets the old photo's caption. A new model, prompt or
+  image size now gives new captions, and a renamed or moved photo keeps the one it has.
+- A crash no longer loses the last few captions.
 - A photo that already has the right name keeps it. It used to get `__2` added, and lose it again
   on the next run.
 - A second preview no longer overwrites an edited CSV. The earlier one is kept beside it.

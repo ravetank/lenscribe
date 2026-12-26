@@ -60,6 +60,7 @@ rename_log*.db-journal
 checkpoint*.json
 checkpoint*.jsonl
 .caption_checkpoint.json
+.caption_checkpoint.old-format*.json
 qwen_renamer_gui_config.json
 
 # Model/data caches

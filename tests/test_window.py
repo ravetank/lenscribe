@@ -7,6 +7,7 @@ import time
 import pytest
 from helpers import make_image, read_rows, snapshot
 
+from dubframe import captions
 from dubframe.cli import parse_args
 from dubframe.proposals import CSV_FIELDS
 
@@ -16,8 +17,8 @@ gui = pytest.importorskip("dubframe.gui")
 
 def use_settings_in(folder, monkeypatch):
     """Keep the tests away from the real settings of whoever runs them."""
-    monkeypatch.setenv("APPDATA", str(folder))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(folder))
+    for name in ("APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+        monkeypatch.setenv(name, str(folder))
 
 
 @pytest.fixture(scope="module")
@@ -84,6 +85,7 @@ def test_every_button_runs_a_command_dubframe_accepts(window, photos, monkeypatc
     assert all(command[:start] == gui.COMMAND for command in commands)
     probe, dry_run, undo, apply_now, apply_csv, copy = (parse_args(c[start:]) for c in commands)
     assert probe.probe
+    assert dry_run.checkpoint.name == "captions.db", "one file for every folder"
     assert dry_run.input == photos and not (dry_run.apply or dry_run.copy)
     assert undo.undo == photos / "rename_log.json"
     assert apply_now.apply
@@ -196,10 +198,16 @@ def test_settings_survive_closing_the_window(window, monkeypatch):
 
 def test_settings_of_the_old_scripts_are_picked_up_once(window, work):
     old = work / gui.OLD_CONFIG_FILE
-    old.write_text(json.dumps({"prompt": "old", "script_path": "gone.py"}), encoding="utf-8")
+    settings = {
+        "prompt": "old",
+        "script_path": "gone.py",
+        "checkpoint": str(work / ".caption_checkpoint.json"),
+    }
+    old.write_text(json.dumps(settings), encoding="utf-8")
 
     window.load_config()
     assert window.vars["prompt"].get() == "old"
+    assert window.vars["checkpoint"].get() == str(captions.default_path())
 
     window.vars["prompt"].set("new")
     window.save_config()

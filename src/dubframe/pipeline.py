@@ -11,11 +11,11 @@ from queue import Empty, Full, Queue
 from threading import Event, Thread
 from typing import Any
 
-from PIL import Image, ImageOps
+from PIL import ExifTags, Image, ImageOps
 from tqdm import tqdm
 
 from . import shutdown
-from .checkpoint import load_checkpoint, save_checkpoint
+from .captions import Captions, fingerprint
 from .engine import (
     PROMPT,
     free_gpu_memory,
@@ -48,11 +48,10 @@ class PreparedItem:
     """CPU-side prepared sample for the GPU inference stage."""
 
     path: Path
-    abs_key: str
+    photo: str  # the fingerprint of its contents
     width: int
     height: int
     size_bytes: int
-    cached_caption: str | None = None
     model_inputs: dict[str, Any] | None = None
     error: str | None = None
 
@@ -62,6 +61,12 @@ def iter_images(root: Path, recursive: bool) -> Iterable[Path]:
     for path in sorted(root.glob(pattern)):
         if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
             yield path
+
+
+def upright_size(img: Image.Image) -> tuple[int, int]:
+    """The size a photo has once its EXIF rotation is applied, without reading its pixels."""
+    turned = img.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8)
+    return (img.height, img.width) if turned else img.size
 
 
 _PREFETCH_SENTINEL = object()
@@ -86,7 +91,7 @@ def _preprocess_worker(
     paths: list[Path],
     processor,
     prompt: str,
-    checkpoint: dict[str, str],
+    captions: Captions,
     work_queue: Queue[PreparedItem | object],
     stop_event: Event,
     pin_memory: bool,
@@ -95,24 +100,25 @@ def _preprocess_worker(
         if stop_event.is_set():
             break
 
-        abs_key = str(path.resolve())
-        cached_caption = checkpoint.get(abs_key)
-
+        photo = ""
         try:
+            photo = fingerprint(path)
+            finished = captions.get(photo) is not None
             with Image.open(path) as img:
-                img = ImageOps.exif_transpose(img)  # apply EXIF rotation
-                img = img.convert("RGB")
-                width, height = img.size
                 size_bytes = path.stat().st_size
+                if not finished:
+                    img = ImageOps.exif_transpose(img).convert("RGB")
+                    width, height = img.size
+                else:
+                    width, height = upright_size(img)
 
-                if cached_caption is not None:
+                if finished:
                     item = PreparedItem(
                         path=path,
-                        abs_key=abs_key,
+                        photo=photo,
                         width=width,
                         height=height,
                         size_bytes=size_bytes,
-                        cached_caption=cached_caption,
                     )
                 else:
                     model_inputs = prepare_caption_inputs(
@@ -123,7 +129,7 @@ def _preprocess_worker(
                     )
                     item = PreparedItem(
                         path=path,
-                        abs_key=abs_key,
+                        photo=photo,
                         width=width,
                         height=height,
                         size_bytes=size_bytes,
@@ -132,7 +138,7 @@ def _preprocess_worker(
         except Exception as exc:
             item = PreparedItem(
                 path=path,
-                abs_key=abs_key,
+                photo=photo,
                 width=0,
                 height=0,
                 size_bytes=0,
@@ -145,11 +151,21 @@ def _preprocess_worker(
     _offer_queue_item(work_queue, _PREFETCH_SENTINEL, stop_event)
 
 
-def collect_proposals(
-    args: argparse.Namespace,
-    model,
-    processor,
-    device: str,
+def collect_proposals(args: argparse.Namespace, model, processor, device: str) -> list[Proposal]:
+    settings = {
+        "engine": "transformers",
+        "model": args.model,
+        "quant": args.quant,
+        "prompt": args.prompt or PROMPT,
+        "max_pixels": args.max_pixels,
+        "max_new_tokens": args.max_new_tokens,
+    }
+    with Captions(args.checkpoint, settings) as captions:
+        return caption_photos(args, model, processor, device, captions)
+
+
+def caption_photos(
+    args: argparse.Namespace, model, processor, device: str, captions: Captions
 ) -> list[Proposal]:
     paths = list(iter_images(args.input, args.recursive))
     if args.limit > 0:
@@ -162,8 +178,6 @@ def collect_proposals(
     log.info("Found %d images to process", len(paths))
 
     prompt = args.prompt or PROMPT
-    checkpoint = load_checkpoint(args.checkpoint)
-    checkpoint_snapshot = checkpoint.copy()
     names = NameBook(args.input, for_copies=args.copy)
     proposals: list[Proposal] = []
     new_captions = 0
@@ -175,7 +189,7 @@ def collect_proposals(
     stop_event = Event()
     producer = Thread(
         target=_preprocess_worker,
-        args=(paths, processor, prompt, checkpoint_snapshot, work_queue, stop_event, pin_memory),
+        args=(paths, processor, prompt, captions, work_queue, stop_event, pin_memory),
         daemon=True,
     )
     producer.start()
@@ -203,11 +217,11 @@ def collect_proposals(
                 if work_item.error is not None:
                     raise RuntimeError(work_item.error)
 
-                # Use cached caption or generate fresh
-                if work_item.cached_caption is not None:
-                    raw_caption = work_item.cached_caption
+                # Looked up again, because an identical photo may just have been captioned.
+                raw_caption = captions.get(work_item.photo)
+                if raw_caption is not None:
                     cached_captions += 1
-                    log.debug("Cache hit: %s", path.name)
+                    log.debug("Finished before: %s", path.name)
                 else:
                     if work_item.model_inputs is None:
                         raise RuntimeError("Missing preprocessed model inputs")
@@ -220,12 +234,8 @@ def collect_proposals(
                         device,
                         non_blocking=pin_memory,
                     )
-                    checkpoint[work_item.abs_key] = raw_caption
+                    captions.save(work_item.photo, raw_caption)
                     new_captions += 1
-
-                    # Periodic checkpoint save (every 10 new captions)
-                    if new_captions % 10 == 0:
-                        save_checkpoint(args.checkpoint, checkpoint)
 
                     # VRAM hygiene
                     free_gpu_memory()
@@ -279,8 +289,6 @@ def collect_proposals(
         stop_event.set()
         producer.join(timeout=2.0)
 
-    # Final checkpoint save
-    save_checkpoint(args.checkpoint, checkpoint)
     log.info(
         "Captioning complete — %d new, %d cached, %d total",
         new_captions,
