@@ -37,6 +37,8 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - Undo works after a crash or a kill partway through a run.
+- A photo that already has the right name keeps it. It used to get `__2` added, and lose it again
+  on the next run.
 - A second preview no longer overwrites an edited CSV. The earlier one is kept beside it.
 - A CSV saved by Excel as "CSV UTF-8" can be applied.
 - A name in a CSV can no longer put a photo in another folder or change its extension.

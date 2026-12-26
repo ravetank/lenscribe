@@ -3,11 +3,11 @@
 from pathlib import Path
 
 import pytest
-from helpers import known_fault, make_image, read_rows, snapshot, write_rows
+from helpers import make_image, read_rows, snapshot, write_rows
 from PIL import Image
 
 from dubframe.engine import strip_thinking_tokens
-from dubframe.names import build_stem, validate_caption
+from dubframe.names import build_stem, has_right_name, validate_caption
 from dubframe.pipeline import IMAGE_EXTENSIONS
 from dubframe.proposals import CSV_FIELDS
 
@@ -185,10 +185,71 @@ def test_a_csv_that_cannot_be_written_stops_before_renaming(run, photos, work, m
     assert not list(work.glob(".*dubframe-part"))
 
 
-@known_fault(7, "a correctly named photo is renamed to __2")
-def test_correctly_named_photo_is_left_alone(run, photos, work):
-    make_image(photos / "plain-red-square__64x48.png")
+RIGHT_NAMES = [
+    "plain-red-square__64x48.png",
+    "plain-red-square__64x48__2.png",
+    "plain-red-square__64x48__10.png",
+    "Plain-Red-Square__64x48.PNG",
+]
 
+
+@pytest.mark.parametrize("name", RIGHT_NAMES)
+def test_correctly_named_photo_is_left_alone(run, photos, work, name, capsys):
+    make_image(photos / name, format="PNG")
+    before = snapshot(photos)
+
+    assert run("--input", photos, "--apply") == 0
+
+    (row,) = read_rows(work / "proposals.csv")
+    assert (row["proposed_name"], row["status"]) == (name, "same-name")
+    assert snapshot(photos) == before
+    said = capsys.readouterr().out
+    assert "Ready: 0 | Already right: 1 | Errors: 0 | Total: 1" in said
+    assert "Renamed: 0 | Skipped: 0" in said
+    assert not (work / "rename_log.db").exists()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "plain-red-square__64x48__1.png",
+        "plain-red-square__64x48__02.png",
+        "plain-red-square__64x48-copy.png",
+        "my-plain-red-square__64x48.png",
+        "plain-red-square__48x64.png",
+        "plain-red-square__64x48.png.png",
+    ],
+)
+def test_nearly_right_names_are_still_corrected(run, photos, work, name):
+    make_image(photos / name)
     run("--input", photos)
+    (row,) = read_rows(work / "proposals.csv")
+    assert (row["proposed_name"], row["status"]) == ("plain-red-square__64x48.png", "ready")
 
-    assert read_rows(work / "proposals.csv")[0]["status"] == "same-name"
+
+def test_a_dot_in_the_size_is_only_a_dot():
+    assert has_right_name(Path("barn__9x9__3.4mb.jpg"), "barn__9x9__3.4mb")
+    assert not has_right_name(Path("barn__9x9__3x4mb.jpg"), "barn__9x9__3.4mb")
+
+
+def test_a_second_run_changes_nothing(run, photos, work):
+    for name in ("a.png", "b.png", "c.png", "sub/d.png", "sub/e.png"):
+        make_image(photos / name)
+    make_image(photos / "f.JPG", "green")
+    assert run("--input", photos, "--recursive", "--apply") == 0
+    after_first = snapshot(photos)
+    assert len([name for name in after_first if "plain-" in name]) == 6
+
+    assert run("--input", photos, "--recursive", "--apply") == 0
+
+    assert snapshot(photos) == after_first
+    assert {row["status"] for row in read_rows(work / "proposals.csv")} == {"same-name"}
+
+
+def test_a_new_photo_gets_the_next_free_number(run, photos, work):
+    make_image(photos / "a-new.png")
+    make_image(photos / "plain-red-square__64x48.png")
+    make_image(photos / "plain-red-square__64x48__2.png")
+    run("--input", photos)
+    names = {row["source_path"]: row["proposed_name"] for row in read_rows(work / "proposals.csv")}
+    assert names[str(photos / "a-new.png")] == "plain-red-square__64x48__3.png"

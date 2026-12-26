@@ -23,7 +23,7 @@ from .engine import (
     prepare_caption_inputs,
     runs_on_gpu,
 )
-from .names import build_stem, make_unique_name, seed_reserved_set, validate_caption
+from .names import NameBook, build_stem, validate_caption
 from .proposals import Proposal
 
 log = logging.getLogger(__name__)
@@ -164,7 +164,7 @@ def collect_proposals(
     prompt = args.prompt or PROMPT
     checkpoint = load_checkpoint(args.checkpoint)
     checkpoint_snapshot = checkpoint.copy()
-    reserved = seed_reserved_set(args.input)
+    names = NameBook(args.input, for_copies=args.copy)
     proposals: list[Proposal] = []
     new_captions = 0
     cached_captions = 0
@@ -239,8 +239,7 @@ def collect_proposals(
                     args.include_filesize,
                     args.max_slug_length,
                 )
-                new_name = make_unique_name(path.parent, stem, path.suffix, reserved)
-                status = "same-name" if new_name == path.name else "ready"
+                new_name, status = names.choose(path, stem)
 
                 proposals.append(
                     Proposal(

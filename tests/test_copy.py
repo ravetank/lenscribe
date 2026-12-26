@@ -17,6 +17,26 @@ def test_copies_are_renamed_and_originals_untouched(run, photos, work):
     assert snapshot(work / "out") == {"plain-red-square__64x48.png": before["a.png"]}
 
 
+@pytest.mark.parametrize("first", ["0.png", "z.png"])
+def test_photos_with_the_right_name_are_copied_too(run, photos, work, first):
+    right = "plain-red-square__64x48.png"
+    for number, name in enumerate((first, f"one/{right}", f"two/{right}")):
+        make_image(photos / name, dpi=(100 + number, 100))
+    before = snapshot(photos)
+
+    run("--input", photos, "--recursive", "--copy", "--output-dir", work / "out")
+
+    copies = snapshot(work / "out")
+    assert sorted(copies.values()) == sorted(before.values())
+    assert sorted(copies) == [right, right.replace(".", "__2."), right.replace(".", "__3.")]
+
+
+def test_a_photo_with_the_right_name_keeps_it_in_the_output_folder(run, photos, work):
+    make_image(photos / "plain-red-square__64x48__7.png")
+    run("--input", photos, "--copy", "--output-dir", work / "out")
+    assert list(snapshot(work / "out")) == ["plain-red-square__64x48__7.png"]
+
+
 def test_copy_never_overwrites_an_earlier_copy(run, photos, work):
     make_image(photos / "a.png", "red")
     taken = make_image(work / "out" / "plain-red-square__64x48.png", "blue")
