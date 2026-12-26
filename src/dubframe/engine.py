@@ -33,6 +33,10 @@ class EngineError(Exception):
     """The engine can't go on, so the run has to stop."""
 
 
+class ModelInUse(EngineError):
+    """The server has another model loaded, which another program may be using."""
+
+
 class PhotoError(Exception):
     """One photo couldn't be captioned. The others still can."""
 
