@@ -24,7 +24,7 @@ Describe the issue clearly.
 
 - OS:
 - Python version:
-- Lenscribe version:
+- Dubframe version (`dubframe --version`):
 - GPU/CPU mode:
 
 ## Logs or screenshots

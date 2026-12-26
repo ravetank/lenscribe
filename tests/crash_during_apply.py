@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-import rename_by_content
+from dubframe import cli
 
 CRASHED = 9
 
@@ -27,7 +27,7 @@ def main():
         return real_rename(self, target)
 
     Path.rename = rename_then_crash
-    return rename_by_content.main(["--apply-csv", csv_path, "--rename-log", log_path])
+    return cli.main(["--apply-csv", csv_path, "--rename-log", log_path])
 
 
 if __name__ == "__main__":

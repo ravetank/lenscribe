@@ -4,7 +4,10 @@ import pytest
 from helpers import known_fault, make_image, read_rows, snapshot, write_rows
 from PIL import Image
 
-import rename_by_content
+from dubframe.engine import strip_thinking_tokens
+from dubframe.names import build_stem, validate_caption
+from dubframe.pipeline import IMAGE_EXTENSIONS
+from dubframe.proposals import CSV_FIELDS
 
 FORMATS = {
     ".jpg": "JPEG",
@@ -28,7 +31,7 @@ def test_dry_run_changes_no_photo_and_writes_the_csv(run, photos, work):
 
     assert snapshot(photos) == before
     rows = read_rows(work / "proposals.csv")
-    assert list(rows[0]) == rename_by_content.CSV_FIELDS
+    assert list(rows[0]) == CSV_FIELDS
     assert [(row["proposed_name"], row["status"]) for row in rows] == [
         ("plain-red-square__64x48.png", "ready"),
         ("plain-green-square__80x60.jpg", "ready"),
@@ -37,7 +40,7 @@ def test_dry_run_changes_no_photo_and_writes_the_csv(run, photos, work):
 
 
 def test_every_supported_type_gets_a_proposal(run, photos, work):
-    assert set(FORMATS) == rename_by_content.IMAGE_EXTENSIONS
+    assert set(FORMATS) == IMAGE_EXTENSIONS
     for suffix, image_format in FORMATS.items():
         make_image(photos / f"photo{suffix[1:]}{suffix.upper()}", format=image_format)
 
@@ -118,12 +121,12 @@ def test_limit_and_size_options(run, photos, work):
     ],
 )
 def test_caption_cleanup(raw, expected):
-    raw = rename_by_content.strip_thinking_tokens(raw)
-    assert rename_by_content.validate_caption(raw) == expected
+    raw = strip_thinking_tokens(raw)
+    assert validate_caption(raw) == expected
 
 
 def test_long_captions_are_cut_to_the_limit():
-    stem = rename_by_content.build_stem("word " * 40, 10, 20, 0, False, 30)
+    stem = build_stem("word " * 40, 10, 20, 0, False, 30)
     slug, _, size = stem.partition("__")
     assert len(slug) <= 30
     assert size == "10x20"

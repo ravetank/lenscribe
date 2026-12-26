@@ -1,0 +1,142 @@
+"""The window opens, and each button runs a command that works."""
+
+import json
+import os
+import time
+
+import pytest
+from helpers import make_image, read_rows, snapshot
+
+from dubframe.cli import parse_args
+
+tk = pytest.importorskip("tkinter")
+gui = pytest.importorskip("dubframe.gui")
+
+
+def use_settings_in(folder, monkeypatch):
+    """Keep the tests away from the real settings of whoever runs them."""
+    monkeypatch.setenv("APPDATA", str(folder))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(folder))
+
+
+@pytest.fixture(scope="module")
+def shared_window(tmp_path_factory):
+    """One window for the whole file, because the app never opens two in one process."""
+    folder = tmp_path_factory.mktemp("window")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        use_settings_in(folder / "settings", monkeypatch)
+        monkeypatch.chdir(folder)
+        try:
+            window = gui.App()
+        except tk.TclError as error:
+            if "CI" in os.environ:
+                raise
+            pytest.skip(f"no screen to open the window on: {error}")
+    window.update()
+    fresh = {name: var.get() for name, var in window.vars.items()}
+    yield window, fresh
+    window.destroy()
+
+
+@pytest.fixture
+def window(shared_window, work, monkeypatch):
+    """The window as it is on first start. Answers yes to questions and fails on an error box."""
+    window, fresh = shared_window
+    use_settings_in(work / "settings", monkeypatch)
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *_a, **_k: True)
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *a, **_k: pytest.fail(str(a)))
+    for name, value in fresh.items():
+        window.vars[name].set(value)
+    window.set_csv_dirty(False)
+    return window
+
+
+def finish(window, timeout=60):
+    """Let the window work until the command it started has ended."""
+    deadline = time.monotonic() + timeout
+    window.update()
+    while window.worker.is_alive() or window.proc is not None:
+        assert time.monotonic() < deadline, "the command did not finish"
+        window.update()
+        time.sleep(0.02)
+    return window.console.text.get("1.0", "end")
+
+
+def test_every_button_runs_a_command_dubframe_accepts(window, photos, monkeypatch):
+    assert window.title() == "Dubframe"
+    commands = []
+    monkeypatch.setattr(window, "launch_command", lambda args, _status: commands.append(args))
+    window.vars["input_dir"].set(str(photos))
+    (photos / "proposals.csv").write_text("", encoding="utf-8")
+    (photos / "rename_log.json").write_text("[]", encoding="utf-8")
+
+    window.run_probe()
+    window.run_dry_run()
+    window.run_undo()
+    window.run_apply_now()
+    window.run_apply_csv()
+    window.run_copy_mode()
+
+    assert len(commands) == 6
+    start = len(gui.COMMAND)
+    assert all(command[:start] == gui.COMMAND for command in commands)
+    probe, dry_run, undo, apply_now, apply_csv, copy = (parse_args(c[start:]) for c in commands)
+    assert probe.probe
+    assert dry_run.input == photos and not (dry_run.apply or dry_run.copy)
+    assert undo.undo == photos / "rename_log.json"
+    assert apply_now.apply
+    assert apply_csv.apply_csv == photos / "proposals.csv"
+    assert copy.copy and copy.output_dir == photos / "renamed_output"
+
+
+def test_review_edit_save_apply_and_undo(run, window, photos):
+    make_image(photos / "a.png", "red")
+    make_image(photos / "b.png", "green")
+    before = snapshot(photos)
+    csv_path = photos / "proposals.csv"
+    run("--input", photos, "--csv", csv_path)
+    chosen = "chosen by hand \u5199\u771f.png"
+
+    window.vars["input_dir"].set(str(photos))
+    window.vars["verbosity"].set("2")
+    window.load_csv(csv_path)
+    window._handle_table_edit(0, chosen)
+    assert window.save_csv()
+    assert read_rows(csv_path)[0]["proposed_name"] == chosen
+
+    window.run_apply_csv()
+    output = finish(window)
+    assert "Applied: 2 | Skipped: 0" in output
+    assert f"Renamed: a.png -> {chosen}" in output
+    assert (photos / chosen).exists()
+    assert not (photos / "a.png").exists()
+
+    window.run_undo()
+    output = finish(window)
+    assert "Restored: 2 | Failed: 0" in output
+    after = snapshot(photos)
+    assert {name: after.get(name) for name in before} == before
+
+
+def test_settings_survive_closing_the_window(window, monkeypatch):
+    monkeypatch.setattr(window, "destroy", lambda: None)
+    window.vars["prompt"].set("name the flower")
+    window.on_close()
+
+    window.vars["prompt"].set("")
+    window.load_config()
+    assert window.vars["prompt"].get() == "name the flower"
+
+
+def test_settings_of_the_old_scripts_are_picked_up_once(window, work):
+    old = work / gui.OLD_CONFIG_FILE
+    old.write_text(json.dumps({"prompt": "old", "script_path": "gone.py"}), encoding="utf-8")
+
+    window.load_config()
+    assert window.vars["prompt"].get() == "old"
+
+    window.vars["prompt"].set("new")
+    window.save_config()
+    window.load_config()
+    assert window.vars["prompt"].get() == "new"
+    assert json.loads(old.read_text(encoding="utf-8"))["prompt"] == "old"

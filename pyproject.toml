@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools>=69", "wheel"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "lenscribe"
-version = "0.1.0"
+name = "dubframe"
+dynamic = ["version"]
 description = "Rename images by their content using a local vision-language model"
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 authors = [
   { name = "Christopher Jackson" }
 ]
@@ -19,7 +20,6 @@ classifiers = [
   "Environment :: Win32 (MS Windows)",
   "Environment :: X11 Applications",
   "Intended Audience :: End Users/Desktop",
-  "License :: OSI Approved :: Apache Software License",
   "Operating System :: POSIX :: Linux",
   "Operating System :: Microsoft :: Windows",
   "Programming Language :: Python :: 3",
@@ -28,16 +28,22 @@ classifiers = [
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14"
 ]
-dependencies = []
+# The AI libraries are not listed here. The right PyTorch build depends on the graphics card, and
+# the plain Windows one runs on the CPU only. See Install in the README.
+dependencies = [
+  "pillow>=10",
+  "python-slugify>=8",
+  "tqdm>=4.66"
+]
+
+[project.scripts]
+dubframe = "dubframe.cli:main"
 
 [project.optional-dependencies]
 dev = [
-  "pillow>=10",
   "pytest>=8",
   "pytest-cov>=5",
-  "python-slugify>=8",
-  "ruff>=0.5",
-  "tqdm>=4.66"
+  "ruff>=0.5"
 ]
 
 [project.urls]
@@ -50,10 +56,13 @@ package-dir = { "" = "src" }
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.dynamic]
+version = { attr = "dubframe.__version__" }
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # tests/stubs holds stand-ins for PyTorch and the model, so no GPU or download is needed.
-pythonpath = [".", "tests/stubs"]
+pythonpath = ["src", "tests/stubs"]
 addopts = "-q"
 
 [tool.ruff]

@@ -4,8 +4,8 @@
 
 - [ ] Replace placeholder author name in `pyproject.toml`
 - [ ] Replace GitHub URLs in `pyproject.toml`
-- [ ] Add `rename_by_content.py`
-- [ ] Add `qwen_renamer_tkinter_gui.py`
+- [x] Add the renamer (`src/dubframe/cli.py`)
+- [x] Add the window (`src/dubframe/gui.py`)
 - [ ] Review `.gitignore`
 - [ ] Add at least one screenshot to `assets/screenshots/`
 - [ ] Confirm no private logs, caches, checkpoints, or model files are included

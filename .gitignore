@@ -51,7 +51,7 @@ thumbnails/
 *.bak
 *.orig
 
-# Lenscribe generated files
+# Dubframe generated files
 preview_*.csv
 rename_log*.json
 undo_log*.json

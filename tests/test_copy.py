@@ -3,6 +3,9 @@
 import pytest
 from helpers import known_fault, make_image, snapshot
 
+from dubframe.changes import execute_renames
+from dubframe.proposals import Proposal
+
 
 def test_copies_are_renamed_and_originals_untouched(run, photos, work):
     make_image(photos / "a.png")
@@ -32,12 +35,10 @@ def test_copy_needs_an_output_folder(run, photos):
 
 @known_fault(6, "a name with ../ writes outside the output folder")
 def test_copies_stay_inside_the_output_folder(work, photos):
-    import rename_by_content
-
     source = make_image(photos / "a.png")
-    row = rename_by_content.Proposal(str(source), "", "", 0, 0, 0, "../escaped.png", "ready")
+    row = Proposal(str(source), "", "", 0, 0, 0, "../escaped.png", "ready")
 
-    rename_by_content.execute_renames([row], work / "log.json", True, work / "out")
+    execute_renames([row], work / "log.json", True, work / "out")
 
     assert not (work / "escaped.png").exists()
 

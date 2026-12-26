@@ -4,7 +4,7 @@ import pytest
 import torch
 import transformers
 
-import rename_by_content
+from dubframe import cli, shutdown
 
 
 @pytest.fixture(autouse=True)
@@ -14,7 +14,7 @@ def _clean_state(monkeypatch):
         pytest.exit("The tests must load tests/stubs, not a real PyTorch.", returncode=3)
     transformers.reset()
     monkeypatch.setattr(torch.cuda, "available", False)
-    monkeypatch.setattr(rename_by_content, "_shutdown_requested", False)
+    monkeypatch.setattr(shutdown, "requested", False)
     handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
     yield
     for sig, handler in handlers.items():
@@ -40,7 +40,7 @@ def run(work):
     """Run the renamer's command line and return its exit code."""
 
     def _run(*args):
-        return rename_by_content.main([str(arg) for arg in args])
+        return cli.main([str(arg) for arg in args])
 
     return _run
 
@@ -52,9 +52,9 @@ def stop_after():
     def _stop_after(count):
         def press(generated):
             if generated == count:
-                rename_by_content._handle_signal(signal.SIGINT, None)
+                shutdown.handle_signal(signal.SIGINT, None)
 
-        rename_by_content._shutdown_requested = False
+        shutdown.requested = False
         transformers.on_generate = press if count else None
 
     return _stop_after

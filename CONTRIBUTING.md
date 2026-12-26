@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for contributing to Lenscribe.
+Thanks for contributing to Dubframe.
 
 ## Development setup
 
@@ -15,7 +15,8 @@ uv run ruff format --check .
 ```
 
 The tests use stand-ins for PyTorch and the vision model, so they need no GPU and download no
-model. Tests reported as `xfailed` are known faults. Each one names the plan step that fixes it.
+model. The window tests need a screen; on Linux without one, put `xvfb-run -a` in front of the
+pytest command. Tests reported as `xfailed` are known faults. Each one names the plan step that fixes it.
 
 ## Pull requests
 
