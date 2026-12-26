@@ -24,6 +24,7 @@ DEFAULT_MODEL = "/models/Stand-In-9B-Q8_0.gguf"
 class StandInServer:
     def __init__(self, kind="llama.cpp", port=0):
         self.kind = kind
+        self.lock = threading.Lock()
         self.reset()
         self._http = ThreadingHTTPServer(("127.0.0.1", port), self._handler())
         self._http.daemon_threads = True
@@ -55,7 +56,13 @@ class StandInServer:
         self.requests = []
         self.sizes = []
         self.busy = self.most_busy = 0
-        self.lock = threading.Lock()
+        self.connections = set()  # those of this test, without any that an earlier one left
+
+    def wait_until_idle(self):
+        """Until it is done with requests that Dubframe gave up on, which a test may count."""
+        time.sleep(0.05)
+        while self.connections:
+            time.sleep(0.01)
 
     def close(self):
         self._http.shutdown()
@@ -120,11 +127,9 @@ class StandInServer:
         def line(content):
             return f"data: {json.dumps(content)}\r\n\r\n"
 
-        self.loads.append(name)
         if self.model_path == f"/models/{name}":
             return line({"model_type": "model", "module": 1, "modules": 1, "status": "finished"})
         self.model_path = None  # it unloads the old one first
-        time.sleep(self.load_seconds)
         if self.load_problem:
             return line({"error": {"message": self.load_problem, "trace": "..."}})
         self.model_path = f"/models/{name}"
@@ -166,6 +171,19 @@ class StandInServer:
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_args):
                 pass
+
+            def setup(self):
+                self.of_this_test = server.connections
+                with server.lock:
+                    self.of_this_test.add(self)
+                super().setup()
+
+            def finish(self):
+                try:
+                    super().finish()
+                finally:
+                    with server.lock:
+                        self.of_this_test.discard(self)
 
             def do_GET(self):  # noqa: N802
                 page = self.path.partition("?")[0]
@@ -211,7 +229,7 @@ class StandInServer:
                         return self.error(401, "Invalid admin key")
                     if body["model_name"] not in server.offers:
                         return self.error(404, "Could not find the model path for load.")
-                    return self.reply(server.loading_report(body["model_name"]))
+                    return self.stream(body["model_name"])
                 assert self.path == "/v1/chat/completions"
                 if server.is_tabby:
                     assert "model" not in body, "it can be set to load what a request names"
@@ -229,6 +247,8 @@ class StandInServer:
                         return self.error(500, "image input is not supported")
                     if not is_test:
                         time.sleep(server.seconds)
+                        if self.of_this_test is not server.connections:
+                            return None
                     content, reason = None, "stop"
                     if server.answer and not is_test:
                         content = server.answer(body)
@@ -279,8 +299,23 @@ class StandInServer:
                 )
                 return self.reply(wrapped, status)
 
+            def stream(self, name):
+                """TabbyAPI answers at once, and then reports for as long as the loading takes."""
+                server.loads.append(name)
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.flush()
+                    time.sleep(server.load_seconds)
+                    if self.of_this_test is server.connections:
+                        self.wfile.write(server.loading_report(name).encode())
+                except OSError:
+                    pass  # Dubframe hung up
+                self.close_connection = True
+
             def reply(self, content, status=200):
-                data = (content if isinstance(content, str) else json.dumps(content)).encode()
+                data = json.dumps(content).encode()
                 try:
                     self.send_response(status)
                     self.send_header("Content-Type", "application/json")

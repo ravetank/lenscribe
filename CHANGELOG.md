@@ -28,8 +28,10 @@ All notable changes to this project will be documented in this file.
 - The default model is Qwen3.5-9B 8-bit instead of Qwen3-VL-8B. It was chosen after a measured test
   on 99 photos, without the blind comparison. [docs/model-test.md](docs/model-test.md) has the numbers.
 - When you name no model and the server has another one loaded, Dubframe uses that one and says so. A
-  llama.cpp that holds several models is asked for the default one. `--model` still picks any other
-  for a run.
+  llama.cpp that holds several models is asked for the default one, and a TabbyAPI without a model
+  loads it.
+- `--model` picks any model the server has, for each run. When the server can't use it, the run stops
+  before the first photo instead of going on with another model.
 - `--max-new-tokens` is 128 by default instead of 32.
 - Finished captions belong to the contents of a photo and the settings that made them, and are kept
   in one file for every folder. Captions from earlier versions are set aside.
@@ -41,6 +43,9 @@ All notable changes to this project will be documented in this file.
 
 - `dubframe --version`.
 - `--undo-run N` undoes a chosen run.
+- `--list-models` shows the models a server has. The window finds them for its Model list.
+- `--replace-model` lets TabbyAPI unload its model for the one a run needs. Without it the run stops
+  with exit code 3, and the window asks.
 - Several photos are captioned at the same time. `--parallel` says how many.
 - `--start-server` starts a model server for the run and stops it afterwards.
 - A server on another computer is refused unless `--allow-remote-server` is given.
@@ -58,6 +63,10 @@ All notable changes to this project will be documented in this file.
 - A new photo under an old file name no longer gets the old photo's caption. A new model, prompt or
   image size now gives new captions, and a renamed or moved photo keeps the one it has.
 - A crash no longer loses the last few captions.
+- A run stops when the server's model changes partway through, and keeps no caption from the other
+  model. Models in TabbyAPI folders of the same name, such as `4.0bpw`, no longer share captions.
+- The lists that drop down in the window are dark in the dark theme, and turning the mouse wheel over
+  one no longer changes what is picked.
 - `--probe` no longer crashes when there is a graphics card.
 - The window's Stop button ends a run cleanly on Windows, and keeps what is done.
 - A photo that already has the right name keeps it. It used to get `__2` added, and lose it again

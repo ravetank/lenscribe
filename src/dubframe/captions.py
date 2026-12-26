@@ -124,9 +124,10 @@ class Captions:
                 )
         except sqlite3.Error as exc:
             # The captions themselves are still good, so losing the shortcut is no reason to stop.
-            if not self._warned:
+            with self._lock:  # several photos finish at the same time
+                warned, self._warned = self._warned, True
+            if not warned:
                 log.warning("Captions can't be kept for the next run in %s: %s", self.path, exc)
-            self._warned = True
 
 
 def set_aside_if_unusable(path: Path) -> None:

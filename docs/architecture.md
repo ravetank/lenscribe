@@ -9,6 +9,7 @@ Dubframe is one package, `src/dubframe`, with one command, `dubframe`.
 | `pipeline.py` | Finds the photos, captions each one and proposes a name |
 | `engine.py` | What every engine has in common: the prompt, and what an engine must offer |
 | `server_engine.py` | Gets captions from a model server on this computer. The default |
+| `model_server.py` | The connection to that server, and which of its models a run uses |
 | `server_process.py` | Starts a model server for one run, and stops it |
 | `transformers_engine.py` | The first engine, with PyTorch. The only file that imports the AI libraries |
 | `names.py` | Turns a caption into a safe, unique file name |
@@ -31,12 +32,24 @@ are separate runs, and neither needs a model.
 
 `engine.py` has the name of the default model and recognizes it by its file or folder name.
 
-- A server with one model loaded uses that one, whatever a request says. So the engine doesn't
-  assume: it asks the server what is loaded, and warns when no model was named and it isn't the
-  default. It never makes TabbyAPI load a model, because that would unload one that another program
-  may be using.
-- A llama.cpp that holds several models refuses a request without a name. So the engine finds the
-  default in its list and asks for that, or stops when it isn't there.
+`model_server.py` then settles the model before the first question. A server mostly answers with what
+it has loaded and ignores a name it doesn't have, so a run stops rather than trust that. A name can be
+the end of a longer one, but a name that fits two models is never guessed at.
+
+- **A llama.cpp with several models** loads the one a request names. The name is always sent.
+- **A llama.cpp with one model** can't change it, so another name stops the run.
+- **TabbyAPI** has one loaded. With its admin key it lists the others and loads them. It unloads the
+  old one first, which another program may be using, so that takes `--replace-model`. Without it the
+  command ends with code 3, which the window turns into a question.
+- **Any other server** gets the name, and must say in its answer that this model gave it.
+
+When no model is named, a loaded one is used with a warning unless it is the default. When none is
+loaded, the default is.
+
+Every answer also has to come from the model that answered the test picture. TabbyAPI only gives the
+last folder name there, which can be `4.0bpw` for several models, so the engine compares the whole
+path in `/props` after each caption too. That is why the settings of a caption have both `model` and
+`model_file`.
 - The PyTorch engine keeps Qwen3-VL-8B, the model of the first scripts, and says so. The default was
   measured with a server, never with PyTorch.
 
@@ -50,9 +63,8 @@ fits both. What to know before changing it:
   it without an error. So every run first asks about a small green picture, with a rule that no
   ordinary answer fits.
 - Thinking is switched off, because a model that thinks first can escape the rule.
-- `/props` says which model is loaded, whether it has vision and how many requests fit at once. It
-  is asked again after the test picture, because naming a model can make TabbyAPI load it.
-- `model` is only sent when the user names one, for the same reason.
+- `/props` says which model is loaded, whether it has vision and how many requests fit at once.
+- `model` is never sent to TabbyAPI, because it can be set to load any model that a request names.
 - Connections use `http.client`, which knows no proxies and follows no redirects, so a photo can
   only go to the address that was checked. `localhost` is never looked up.
 - A broken connection is tried again three times and then stops the run. An error about one photo

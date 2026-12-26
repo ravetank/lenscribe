@@ -42,7 +42,9 @@ def test_second_run_reuses_captions(run, photos):
     assert len(transformers.calls) == 1
 
 
-def test_ctrl_c_keeps_what_is_done_and_the_next_run_does_the_rest(run, photos, work, stop_after):
+def test_ctrl_c_keeps_what_is_done_and_the_next_run_does_the_rest(
+    run, photos, work, server, stop_after
+):
     for index in range(20):
         make_image(photos / f"{index:02}.png", size=(64 + index, 48))
     stop_after(5)
@@ -53,6 +55,7 @@ def test_ctrl_c_keeps_what_is_done_and_the_next_run_does_the_rest(run, photos, w
     assert 1 <= kept < 20
     assert len(read_rows(work / "proposals.csv")) == kept
 
+    server.wait_until_idle()
     transformers.reset()
     stop_after(None)
     run("--input", photos)

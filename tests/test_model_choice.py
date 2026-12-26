@@ -10,7 +10,7 @@ from helpers import make_image, read_rows, snapshot
 
 from dubframe import shutdown
 from dubframe.engine import DEFAULT_MODEL
-from dubframe.model_server import ModelServer, Offer, matching
+from dubframe.model_server import ModelServer, Offer, mark_loaded, matching
 
 GGUF = ["Qwen3.5-4B-Q4_K_M", "Qwen3.5-9B-Q8_0", "Other-9B-Q8_0"]
 # As TabbyAPI lists them, by where they are in its folder. Two of the folders share a name.
@@ -215,6 +215,15 @@ def test_a_model_that_fails_to_load_is_explained(run, photo, work, tabby, caplog
     assert nothing_was_done(photo, work, before)
 
 
+def test_a_loading_report_that_breaks_off_counts_as_a_failure(
+    run, photo, tabby, caplog, monkeypatch
+):
+    real = tabby.loading_report
+    monkeypatch.setattr(tabby, "loading_report", lambda name: real(name).partition("\r\n")[0])
+    assert run("--input", photo, "--model", "Plain-3B", "--replace-model") == 2
+    assert "it never said that it was done" in caplog.text
+
+
 def test_a_loaded_model_that_cannot_see_is_refused(run, photo, tabby, caplog):
     tabby.blind = ["Plain-3B"]
     assert run("--input", photo, "--model", "Plain-3B", "--replace-model") == 2
@@ -244,6 +253,29 @@ def test_another_program_that_changes_the_model_right_after_is_noticed(
     monkeypatch.setattr(tabby, "loading_report", report)
     assert run("--input", photo, "--model", "Plain-3B", "--replace-model") == 2
     assert "but it has Qwen3.5-9B-exl3/4.0bpw loaded" in caplog.text
+
+
+def test_a_model_that_changes_during_the_first_check_is_noticed(
+    run, photo, tabby, caplog, monkeypatch
+):
+    tabby.model_path = "/models/Qwen3.5-9B-exl3/4.0bpw"
+    real = tabby.answers_as
+
+    def answers_as(body):
+        tabby.model_path = "/models/Other-9B-exl3/4.0bpw"
+        return real(body)
+
+    monkeypatch.setattr(tabby, "answers_as", answers_as)
+    assert run("--input", photo) == 2
+    assert "changed its model during this run" in caplog.text
+    assert not transformers.calls
+
+
+def test_the_size_marks_the_loaded_model_when_its_path_says_nothing():
+    """Its folder can be a link to another place."""
+    offers = (Offer("one"), Offer("two", size=5))
+    marked = mark_loaded(offers, "/elsewhere/real-folder", {})
+    assert [(offer.name, offer.loaded) for offer in marked] == [("one", False), ("two", True)]
 
 
 # ── Other servers ────────────────────────────────────────────────────────────
@@ -336,6 +368,21 @@ def test_no_caption_is_kept_from_a_model_that_came_in_between(
     assert len(read_rows(work / "proposals.csv")) == 12
 
 
+def test_a_reply_that_names_another_model_is_enough_to_stop(run, photos, server, caplog):
+    """A server that says nothing about itself still names the model in its replies."""
+    server.has_props = False
+    for index in range(4):
+        make_image(photos / f"{index}.png", size=(64 + index, 48))
+
+    def swap(_count):
+        server.model_path = "/models/Two.gguf"
+
+    transformers.on_generate = swap
+    assert run("--input", photos, "--parallel", "1") == 2
+    assert "changed its model during this run" in caplog.text and "to Two.gguf" in caplog.text
+    assert len(transformers.calls) == 2
+
+
 def test_a_server_that_says_nothing_for_a_moment_does_not_stop_the_run(
     run, photos, server, monkeypatch
 ):
@@ -417,6 +464,19 @@ def test_an_exact_name_wins_over_a_looser_reading():
     assert [offer.name for offer in matching("Model", offers)] == ["Model"]
     assert [offer.name for offer in matching("model", offers)] == ["Model", "MODEL"]
     assert matching("odel", offers) == []
+
+
+@pytest.mark.parametrize(
+    ("path", "loaded"),
+    [
+        ("D:\\models\\Other-9B-exl3\\4.0bpw", "Other-9B-exl3/4.0bpw"),
+        ("/models/Plain-3B/", "Plain-3B"),
+        ("/elsewhere/Big-Plain-3B", "Big-Plain-3B"),
+    ],
+)
+def test_the_loaded_model_is_found_by_its_whole_path(path, loaded):
+    offers = mark_loaded(tuple(Offer(name) for name in EXL3), path, {})
+    assert [offer.name for offer in offers if offer.loaded] == [loaded]
 
 
 def test_a_list_with_odd_entries_is_still_read(server, monkeypatch):

@@ -382,11 +382,7 @@ class ModelServer:
 
     def _only_meaning(self, wanted: str | None, listing: Listing, loaded: Offer) -> Offer:
         """The loaded model, unless the name can also mean another one."""
-        if wanted and wanted != DEFAULT_MODEL:
-            return self.pick(wanted, listing)
-        if loaded.sees is False:
-            raise EngineError(self.blind(loaded.name))
-        return loaded
+        return self.pick(wanted, listing) if wanted not in (None, DEFAULT_MODEL) else loaded
 
     def _load(self, offer: Offer, before: Offer | None) -> tuple[Listing, Offer]:
         log.warning(
@@ -407,8 +403,6 @@ class ModelServer:
                 f"TabbyAPI was asked to load {offer.name}, but it has {has} loaded. "
                 "Another program may be changing its model"
             )
-        if listing.loaded.sees is False:
-            raise EngineError(self.blind(offer.name))
         return listing, listing.loaded
 
     def blind(self, name: str) -> str:
@@ -423,7 +417,7 @@ class ModelServer:
 
         def ask() -> None:
             try:
-                # Without a time limit of our own on each step, because it reports as it goes.
+                # It reports each step of the loading, and this reads them all at the end.
                 self.send(
                     "POST",
                     "/v1/model/load",

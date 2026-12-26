@@ -53,10 +53,26 @@ uv run --no-sync dubframe --probe
 This sends a small test picture, and tells you which model answered and whether it keeps to the
 answer format that Dubframe relies on. Every run makes the same check before the first photo.
 
-**Another model for a run.** Load it in the server first, and name it with `--model` or in the
-window's Model box. If you name none and the server has another model loaded, Dubframe uses that one
-and tells you. When you start llama.cpp without a model, but with `--models-dir` or
-`--models-preset`, it holds several and loads the one you name, or the default.
+### Another model for a run
+
+Every run can use another model. See which ones the server has, and name one:
+
+```bash
+dubframe --list-models
+dubframe --input ./photos --model Qwen3.5-4B-Q4_K_M
+```
+
+In the window, press **Find models** and pick one from the Model list. Leave it blank for the default.
+
+- **llama.cpp** holds several models when you start it with `--models-dir` or `--models-preset`
+  instead of a model, and loads the one a run needs. Started with one model, it can't change it.
+- **TabbyAPI** holds one at a time, and only changes it for its admin key. Dubframe never unloads a
+  model without asking, because another program may be using it. Add `--replace-model`, or say yes
+  when the window asks. The new model stays loaded after the run.
+
+If the server can't use the model you named, the run stops before the first photo. If the model
+changes during a run, the run stops there, and no caption from the other model is kept. When you
+name none and the server has just one loaded, Dubframe uses that one and tells you which it is.
 
 ## Use
 
