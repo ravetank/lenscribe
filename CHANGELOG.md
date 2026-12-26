@@ -49,6 +49,8 @@ All notable changes to this project will be documented in this file.
   offers the same.
 - Names can be passed from photo to photo in one CSV, in any row order.
 - A blind test on your own photos, `tools/compare_models.py`, to compare models.
+- A test of llama.cpp's Vulkan build against its CUDA build, `tools/compare_engines.py`, to decide
+  whether Vulkan can be the engine that Dubframe brings along.
 - `--apply-csv` can go with `--copy`, to copy from an edited CSV. The window offered this, but the
   command refused it. Photos that already have the right name are copied too.
 

@@ -21,8 +21,9 @@ Dubframe is one package, `src/dubframe`, with one command, `dubframe`.
 | `shutdown.py` | Lets Ctrl+C, or the window's Stop button, end a run cleanly |
 
 `tools/compare_models.py` measures models on real photos to choose the default one, and
-`tools/judging_page.py` is its page for judging names. They aren't part of the installed app.
-[model-test.md](model-test.md) says how to use them.
+`tools/judging_page.py` is its page for judging names. [model-test.md](model-test.md) says how to use
+them. `tools/compare_engines.py` does the same for two builds of llama.cpp, as
+[engine-test.md](engine-test.md) says. None of these are part of the installed app.
 
 A run goes scan, caption, propose, write the CSV, and stops there. Applying the CSV and undoing
 are separate runs, and neither needs a model.

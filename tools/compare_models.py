@@ -18,18 +18,23 @@ import threading
 import time
 import unicodedata
 from collections import Counter
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
+from PIL import Image, ImageOps
 from slugify import slugify
 
 from dubframe import cli, shutdown
 from dubframe.captions import Captions, fingerprint
 from dubframe.checks import is_inside
-from dubframe.engine import EngineError
+from dubframe.engine import EngineError, PhotoError
 from dubframe.folders import data_folder
 from dubframe.names import validate_caption
 from dubframe.pipeline import Captioner, find_photos
+from dubframe.server_engine import Stopped
 
 WANTED_PHOTOS = 100
 NARROW = 3  # so few names more or less say nothing about which model is better
@@ -230,6 +235,34 @@ def run_entrant(args: argparse.Namespace, engine_options: list[str]) -> None:
 
     # The same options and defaults as a real run. What makes this entrant what it is comes last.
     options = cli.parse_args(["--probe", *engine_options, *entrant.options])
+
+    def is_right_model(engine) -> None:
+        model = str(engine.settings["model"])
+        if plain(entrant.model) not in plain(model):
+            raise TestError(
+                f"{args.entrant} is about {entrant.model}, but the model that answers is {model}"
+            )
+        print(f"Measuring {entrant.label}: {model}, {engine.at_once} photos at a time")
+
+    measured = measure(options, photos, args.results, args.entrant, is_right_model)
+    check_photos(args.photos, args.results)  # proves that the photos are as they were
+    write_json(done, {"entrant": args.entrant, **measured})
+    print(describe(args.entrant, load_run(args.results, args.entrant)))
+
+
+def measure(
+    options: argparse.Namespace,
+    photos: dict[str, Path],
+    results: Path,
+    name: str,
+    check: Callable[[object], None],
+    warm_up: int = 0,
+) -> dict:
+    """Name every photo once and time it. ``check`` sees the engine first, and may refuse it.
+
+    ``warm_up`` is how many photos are named beforehand without counting, so that work an engine
+    only does the first time isn't timed.
+    """
     watch = GpuWatch()  # before the model is loaded
     began = time.monotonic()
     try:
@@ -238,15 +271,13 @@ def run_entrant(args: argparse.Namespace, engine_options: list[str]) -> None:
         watch.stop()
         raise TestError(str(exc)) from exc
     loading = time.monotonic() - began
-    captions_file = args.results / f"captions-{args.entrant}.db.part"
+    captions_file = results / f"captions-{name}.db.part"
     captions_file.unlink(missing_ok=True)
     try:
-        model = str(engine.settings["model"])
-        if plain(entrant.model) not in plain(model):
-            raise TestError(
-                f"{args.entrant} is about {entrant.model}, but the model that answers is {model}"
-            )
-        print(f"Measuring {entrant.label}: {model}, {engine.at_once} photos at a time")
+        check(engine)
+        if warm_up:
+            with ThreadPoolExecutor(engine.at_once) as pool:
+                list(pool.map(partial(name_uncounted, engine), list(photos.values())[:warm_up]))
         rows = {}
         # An empty file for each run, so that no caption from before counts as fast.
         with Captions(captions_file, engine.settings) as captions:
@@ -263,28 +294,32 @@ def run_entrant(args: argparse.Namespace, engine_options: list[str]) -> None:
                 print(f"  {len(rows)} of {len(photos)}", end="\r", flush=True)
             seconds = time.monotonic() - began
     except EngineError as exc:
-        raise TestError(f"{exc}. Nothing was saved for {args.entrant}") from exc
+        raise TestError(f"{exc}. Nothing was saved for {name}") from exc
     finally:
         engine.close()
         cards = watch.stop()
-        for leftover in args.results.glob(captions_file.name + "*"):
+        for leftover in results.glob(captions_file.name + "*"):
             leftover.unlink(missing_ok=True)
     if shutdown.requested or len(rows) != len(photos):
-        raise TestError(f"Stopped early. Nothing was saved for {args.entrant}")
-    check_photos(args.photos, args.results)  # proves that the photos are as they were
-    write_json(
-        done,
-        {
-            "entrant": args.entrant,
-            "settings": engine.settings,
-            "photos_at_once": engine.at_once,
-            "loading_seconds": round(loading, 1),
-            "seconds_per_photo": round(seconds / len(rows), 3),
-            "gpu_memory": cards,
-            "photos": dict(sorted(rows.items())),
-        },
-    )
-    print(describe(args.entrant, load_run(args.results, args.entrant)))
+        raise TestError(f"Stopped early. Nothing was saved for {name}")
+    return {
+        "settings": engine.settings,
+        "photos_at_once": engine.at_once,
+        "loading_seconds": round(loading, 1),
+        "seconds_per_photo": round(seconds / len(rows), 3),
+        "gpu_memory": cards,
+        "photos": dict(sorted(rows.items())),
+    }
+
+
+def name_uncounted(engine, path: Path) -> None:
+    if shutdown.requested:
+        return
+    try:
+        with Image.open(path) as image:
+            engine.caption(engine.prepare(ImageOps.exif_transpose(image).convert("RGB")))
+    except (PhotoError, Stopped):
+        pass  # the run itself tries it again and counts it, or sees that it has to stop
 
 
 # ── What the script can measure ──────────────────────────────────────────────
@@ -379,51 +414,13 @@ class Round:
         return f"{self.photo} {self.challenger}"
 
 
-class Judging:
-    def __init__(self, results: Path, challengers: list[str] | None = None):
-        self.results = results
-        self.runs = all_runs(results)
-        plan_file = results / "judging.json"
-        plan = read_json(plan_file)
-        if plan is None:
-            plan = {
-                "challengers": self._choose(challengers),
-                "seed": random.SystemRandom().random(),
-            }
-            write_json(plan_file, plan)
-        elif challengers and set(challengers) != set(plan["challengers"]):
-            raise TestError(
-                f"The judging began with {' and '.join(plan['challengers'])}, so it can't change "
-                "to others now"
-            )
-        self.challengers: list[str] = plan["challengers"]
+class Answers:
+    """Pairs of names to judge, and the answers so far. The page needs no more than this."""
+
+    def __init__(self, results: Path, rounds: list[Round]):
         self.answers_file = results / "answers.jsonl"
-        self.rounds = self._rounds(plan["seed"])
+        self.rounds = rounds
         self.answers = self._read_answers()
-
-    def _choose(self, wanted: list[str] | None) -> list[str]:
-        if TODAY not in self.runs:
-            raise TestError(f"Measure {TODAY} first. The others are compared with it")
-        missing = [
-            key
-            for key in wanted or [k for k, e in ENTRANTS.items() if e.role == "challenger"]
-            if key not in self.runs or ENTRANTS[key].role != "challenger"
-        ]
-        if missing:
-            raise TestError(f"These have to be measured first: {', '.join(missing)}")
-        return wanted or best_challengers(self.runs)
-
-    def _rounds(self, seed: float) -> list[Round]:
-        chance = random.Random(seed)
-        rounds = []
-        for photo, today in self.runs[TODAY].photos.items():
-            for challenger in self.challengers:
-                other = self.runs[challenger].photos[photo]["name"]
-                today_is_left = chance.random() < 0.5
-                names = (today["name"], other) if today_is_left else (other, today["name"])
-                rounds.append(Round(photo, challenger, *names, today_is_left))
-        chance.shuffle(rounds)
-        return rounds
 
     def _read_answers(self) -> dict[str, dict]:
         """The last answer for each round. An answer cut short by a crash is asked again."""
@@ -460,6 +457,51 @@ class Judging:
     @property
     def left_to_do(self) -> int:
         return sum(r.id not in self.answers for r in self.to_ask)
+
+
+class Judging(Answers):
+    def __init__(self, results: Path, challengers: list[str] | None = None):
+        self.results = results
+        self.runs = all_runs(results)
+        plan_file = results / "judging.json"
+        plan = read_json(plan_file)
+        if plan is None:
+            plan = {
+                "challengers": self._choose(challengers),
+                "seed": random.SystemRandom().random(),
+            }
+            write_json(plan_file, plan)
+        elif challengers and set(challengers) != set(plan["challengers"]):
+            raise TestError(
+                f"The judging began with {' and '.join(plan['challengers'])}, so it can't change "
+                "to others now"
+            )
+        self.challengers: list[str] = plan["challengers"]
+        super().__init__(results, self._rounds(plan["seed"]))
+
+    def _choose(self, wanted: list[str] | None) -> list[str]:
+        if TODAY not in self.runs:
+            raise TestError(f"Measure {TODAY} first. The others are compared with it")
+        missing = [
+            key
+            for key in wanted or [k for k, e in ENTRANTS.items() if e.role == "challenger"]
+            if key not in self.runs or ENTRANTS[key].role != "challenger"
+        ]
+        if missing:
+            raise TestError(f"These have to be measured first: {', '.join(missing)}")
+        return wanted or best_challengers(self.runs)
+
+    def _rounds(self, seed: float) -> list[Round]:
+        chance = random.Random(seed)
+        rounds = []
+        for photo, today in self.runs[TODAY].photos.items():
+            for challenger in self.challengers:
+                other = self.runs[challenger].photos[photo]["name"]
+                today_is_left = chance.random() < 0.5
+                names = (today["name"], other) if today_is_left else (other, today["name"])
+                rounds.append(Round(photo, challenger, *names, today_is_left))
+        chance.shuffle(rounds)
+        return rounds
 
 
 # ── The verdict ──────────────────────────────────────────────────────────────
