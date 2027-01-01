@@ -30,6 +30,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- A logo, in `assets/brand`. The window doesn't show it yet.
 - `dubframe --version`.
 - `--undo-run N` undoes a chosen run.
 - `--skip-bad-rows` applies the rows of a CSV that can be done and lists the others. The window
